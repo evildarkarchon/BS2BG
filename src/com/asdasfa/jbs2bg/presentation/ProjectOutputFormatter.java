@@ -247,29 +247,30 @@ public final class ProjectOutputFormatter {
     }
 
     /**
-     * Formats one Slider choice exactly as it appears inside a BodyGen Templates line, including configured profile
-     * inversion, multiplier, interpolation, float spelling, and legacy half-up rounding.
+     * Formats one Slider choice exactly as it appears inside a BodyGen Templates line, including configured
+     * Settings Profile inversion, multiplier, interpolation, float spelling, and legacy half-up rounding.
      *
-     * @param choice immutable Slider choice to preview
-     * @param uunp   whether the containing Slider Preset uses the UUNP Settings profile
-     * @return exact BodyGen choice text without the containing preset name
+     * @param choice   immutable Slider choice to preview
+     * @param uunp     whether the containing Slider Preset uses the UUNP Settings Profile
      * @param settings immutable paired Settings the preview is computed against
-     * @throws NullPointerException when choice is null
+     * @return exact BodyGen choice text without the containing preset name
+     * @throws NullPointerException         when choice or settings is null
      * @throws SliderChoicePreviewException when the supplied Settings multiplier makes the preview non-finite
      */
     public static String formatSliderChoicePreview(SliderChoiceSnapshot choice, boolean uunp,
                                                    Settings.Snapshot settings) {
         Objects.requireNonNull(choice, "choice");
+        Settings.Profile profile = Objects.requireNonNull(settings, "settings").profile(uunp);
         float small = choice.getEffectiveSmallValue() * 0.01f;
         float big = choice.getEffectiveBigValue() * 0.01f;
-        if (isInverted(choice.getName(), uunp, settings)) {
+        if (profile.isInverted(choice.getName())) {
             small = 1f - small;
             big = 1f - big;
         }
         float difference = big - small;
         float minimum = small + difference * (choice.getPercentageMinimum() * 0.01f);
         float maximum = small + difference * (choice.getPercentageMaximum() * 0.01f);
-        float multiplier = multiplier(choice.getName(), uunp, settings);
+        float multiplier = profile.multiplier(choice.getName());
         minimum *= multiplier;
         maximum *= multiplier;
         if (!Float.isFinite(minimum) || !Float.isFinite(maximum))
@@ -283,10 +284,11 @@ public final class ProjectOutputFormatter {
      * Converts one effective Slider Preset endpoint into its BoS float value.
      */
     private static float formatBosValue(int value, String sliderName, boolean uunp, Settings.Snapshot settings) {
+        Settings.Profile profile = Objects.requireNonNull(settings, "settings").profile(uunp);
         float formatted = value * 0.01f;
-        if (isInverted(sliderName, uunp, settings))
+        if (profile.isInverted(sliderName))
             formatted = 1f - formatted;
-        float multiplied = formatted * multiplier(sliderName, uunp, settings);
+        float multiplied = formatted * profile.multiplier(sliderName);
         if (!Float.isFinite(multiplied))
             throw new BosValueException("Slider " + BosOutputException.escape(sliderName)
                     + " calculated a non-finite BoS endpoint.");
@@ -294,41 +296,24 @@ public final class ProjectOutputFormatter {
     }
 
     /**
-     * Reports whether one Slider choice matches the legacy neutral endpoint for its selected profile inversion.
-     * Such enabled choices are omitted when Omit Redundant Sliders is selected and are always omitted from BoS.
+     * Reports whether one Slider choice matches the legacy neutral endpoint for its selected Settings Profile
+     * inversion. Such enabled choices are omitted when Omit Redundant Sliders is selected and are always omitted
+     * from BoS.
      *
-     * @param choice immutable Slider choice to inspect
-     * @param uunp   whether the containing Slider Preset uses the UUNP Settings profile
+     * @param choice   immutable Slider choice to inspect
+     * @param uunp     whether the containing Slider Preset uses the UUNP Settings Profile
      * @param settings immutable paired Settings whose inversion decides the neutral endpoint
-     * @return whether both effective endpoints equal the profile's neutral endpoint
-     * @throws NullPointerException when choice is null
+     * @return whether both effective endpoints equal the Settings Profile's neutral endpoint
+     * @throws NullPointerException when choice or settings is null
      */
     public static boolean isSliderChoiceRedundant(SliderChoiceSnapshot choice, boolean uunp,
                                                   Settings.Snapshot settings) {
         Objects.requireNonNull(choice, "choice");
+        Settings.Profile profile = Objects.requireNonNull(settings, "settings").profile(uunp);
         int small = choice.getEffectiveSmallValue();
         int big = choice.getEffectiveBigValue();
-        int neutral = isInverted(choice.getName(), uunp, settings) ? 100 : 0;
+        int neutral = profile.isInverted(choice.getName()) ? 100 : 0;
         return small == neutral && small == big;
-    }
-
-    /**
-     * Resolves the configured inversion family without exposing mutable Settings collections.
-     */
-    private static boolean isInverted(String sliderName, boolean uunp, Settings.Snapshot settings) {
-        List<String> inverted = (uunp ? settings.uunp() : settings.standard()).inverted();
-        for (String candidate : inverted)
-            if (candidate.equalsIgnoreCase(sliderName))
-                return true;
-        return false;
-    }
-
-    /**
-     * Resolves the configured output multiplier for the Slider Preset family.
-     */
-    private static float multiplier(String sliderName, boolean uunp, Settings.Snapshot settings) {
-        return (uunp ? settings.uunp() : settings.standard()).multipliers()
-                .getOrDefault(sliderName, Float.valueOf(1f)).floatValue();
     }
 
     /**

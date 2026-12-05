@@ -23,8 +23,7 @@ final class JacksonDependencyPolicyTest {
     private static final List<String> INTERNAL_POLICY_CALLERS = List.of(
             "src/com/asdasfa/jbs2bg/project/ProjectJacksonAdapter.java",
             "src/com/asdasfa/jbs2bg/data/SettingsJacksonAdapter.java",
-            "src/com/asdasfa/jbs2bg/presentation/BosJacksonWriter.java",
-            "src/com/asdasfa/jbs2bg/workbench/settings/SettingsFeature.java");
+            "src/com/asdasfa/jbs2bg/presentation/BosJacksonWriter.java");
 
     /**
      * Reports whether one source imports a Jackson type without hiding I/O failures from the policy test.
@@ -168,7 +167,7 @@ final class JacksonDependencyPolicyTest {
 
     /**
      * Enforces the friend-package boundary that Java source visibility cannot express:
-     * only the owned adapters and Settings name-validation feature may call the public internal support class.
+     * only the three owned format adapters may call the public internal support class, with no carve-outs.
      */
     @Test
     void confinesInternalJacksonPolicyCallsToFormatAdapters() throws IOException {

@@ -203,7 +203,7 @@ class SettingsJobRunnerTest {
         assertEquals(retried.id(), completed.getLast().attemptId());
         assertEquals(JobCoordinator.Lifecycle.COMPLETED, completed.getLast().lifecycle());
         assertEquals(SettingsFeature.OutcomeKind.SAVED, completed.getLast().update().frame().outcome());
-        assertEquals(2f, store.getMultiplier("Waist"));
+        assertEquals(2f, store.snapshot().standard().multiplier("Waist"));
     }
 
     /** Observers run in registration order and detached subscriptions stop receiving events, even mid-dispatch. */
@@ -289,7 +289,7 @@ class SettingsJobRunnerTest {
 
         assertEquals(List.of("SaveEffect:SAVED", "ReloadEffect:RELOADED"), settlements);
         assertFalse(feature.frame().dirty());
-        assertEquals(2f, store.getMultiplier("Waist"));
+        assertEquals(2f, store.snapshot().standard().multiplier("Waist"));
     }
 
     /** Minimal inline ExecutorService for deterministic chronological-ordering tests. */

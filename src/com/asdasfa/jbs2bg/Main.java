@@ -49,7 +49,7 @@ public class Main extends Application {
     public final Image icon = new Image(getClass().getResourceAsStream("/res/icon.png"));
     public final String workbenchStyle = getClass().getResource("workbench.css").toExternalForm();
     // Package-private: only the same-package startup probe reads the startup result.
-    final Settings.InitializationResult settingsInitialization;
+    final Settings.Result settingsInitialization;
     final WorkbenchProjectFlow workbenchProjectFlow;
     private final Path profileDirectory;
     // The one production Settings store; the session sees only its read-only snapshot view.

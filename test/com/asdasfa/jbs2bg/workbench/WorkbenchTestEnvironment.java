@@ -18,20 +18,20 @@ import com.asdasfa.jbs2bg.project.ProjectSessions;
  */
 public final class WorkbenchTestEnvironment {
     private final Settings settings;
-    private final Settings.InitializationResult startup;
+    private final Settings.Result startup;
     private final FakeAppearancePreferencesSource appearancePreferences;
 
     /**
      * Pairs one store with a fresh light appearance source and the startup result the Workbench should render.
      */
-    private WorkbenchTestEnvironment(Settings settings, Settings.InitializationResult startup) {
+    private WorkbenchTestEnvironment(Settings settings, Settings.Result startup) {
         this(settings, startup, new FakeAppearancePreferencesSource(WorkbenchAppearance.PlatformPreferences.light()));
     }
 
     /**
      * Pairs one store and appearance source with the startup result the Workbench should render.
      */
-    private WorkbenchTestEnvironment(Settings settings, Settings.InitializationResult startup,
+    private WorkbenchTestEnvironment(Settings settings, Settings.Result startup,
                                      FakeAppearancePreferencesSource appearancePreferences) {
         this.appearancePreferences = Objects.requireNonNull(appearancePreferences, "appearancePreferences");
         this.settings = Objects.requireNonNull(settings, "settings");
@@ -48,7 +48,7 @@ public final class WorkbenchTestEnvironment {
      */
     public static WorkbenchTestEnvironment initialized(Path directory) {
         Settings store = new Settings(directory);
-        Settings.InitializationResult startup = store.reload();
+        Settings.Result startup = store.reload();
         if (!startup.isSuccessful())
             throw new IllegalStateException(startup.getFailure().orElseThrow().formatForDisplay());
         return new WorkbenchTestEnvironment(store, startup);
@@ -63,7 +63,7 @@ public final class WorkbenchTestEnvironment {
      * @throws IllegalStateException when the reload fails
      */
     public static WorkbenchTestEnvironment reloaded(Settings settings) {
-        Settings.InitializationResult startup = settings.reload();
+        Settings.Result startup = settings.reload();
         if (!startup.isSuccessful())
             throw new IllegalStateException(startup.getFailure().orElseThrow().formatForDisplay());
         return new WorkbenchTestEnvironment(settings, startup);
@@ -76,7 +76,7 @@ public final class WorkbenchTestEnvironment {
      * @param startup  startup result the Workbench should render, successful or failed
      * @return fixture over that store
      */
-    public static WorkbenchTestEnvironment of(Settings settings, Settings.InitializationResult startup) {
+    public static WorkbenchTestEnvironment of(Settings settings, Settings.Result startup) {
         return new WorkbenchTestEnvironment(settings, startup);
     }
 
@@ -86,7 +86,7 @@ public final class WorkbenchTestEnvironment {
      * @param replacement startup result to render
      * @return new fixture over the same store
      */
-    public WorkbenchTestEnvironment withStartup(Settings.InitializationResult replacement) {
+    public WorkbenchTestEnvironment withStartup(Settings.Result replacement) {
         return new WorkbenchTestEnvironment(settings, replacement, appearancePreferences);
     }
 
@@ -96,7 +96,7 @@ public final class WorkbenchTestEnvironment {
     }
 
     /** @return the startup result the environment carries */
-    public Settings.InitializationResult startup() {
+    public Settings.Result startup() {
         return startup;
     }
 

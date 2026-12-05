@@ -6,11 +6,9 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -33,7 +31,7 @@ final class SettingsJacksonAdapter {
     }
 
     /**
-     * Parses both Settings sources completely before returning one publishable candidate.
+     * Parses both Settings sources completely before returning one publishable pair.
      * No live Settings collection is mutated when either source fails.
      *
      * @param standardSource Standard Settings JSON
@@ -41,46 +39,56 @@ final class SettingsJacksonAdapter {
      * @return detached pair and ordered non-blocking diagnostics
      * @throws SettingsFormatException when either document is invalid
      */
-    static SettingsCandidate readPair(Path standardSource, Path uunpSource) {
+    static ReadResult readPair(Path standardSource, Path uunpSource) {
         Objects.requireNonNull(standardSource, "standardSource");
         Objects.requireNonNull(uunpSource, "uunpSource");
-        List<SettingsDiagnostic> diagnostics = new ArrayList<>();
-        SettingsProfile standard = read(standardSource, diagnostics);
-        SettingsProfile uunp = read(uunpSource, diagnostics);
-        return new SettingsCandidate(standard, uunp, diagnostics);
+        List<Settings.Diagnostic> diagnostics = new ArrayList<>();
+        Settings.Profile standard = read(standardSource, diagnostics);
+        Settings.Profile uunp = read(uunpSource, diagnostics);
+        return new ReadResult(new Settings.Snapshot(standard, uunp), diagnostics);
     }
 
     /**
-     * Canonically serializes both profiles before returning one defensively owned byte pair.
+     * Canonically serializes both Settings Profiles before returning one defensively owned byte pair.
      * The method has no filesystem side effects, leaving atomic publication to the owning Settings workflow.
      *
-     * @param candidate detached validated Settings candidate
+     * @param snapshot detached validated Settings pair
      * @return canonical Standard and UUNP UTF-8 documents
-     * @throws NullPointerException    when the candidate is null
+     * @throws NullPointerException    when the snapshot is null
      * @throws SettingsFormatException when an in-memory value cannot be represented as Settings JSON
      */
-    static SettingsPairBytes writePair(SettingsCandidate candidate) {
-        Objects.requireNonNull(candidate, "candidate");
-        return new SettingsPairBytes(writeProfile(candidate.standard()), writeProfile(candidate.uunp()));
+    static SettingsPairBytes writePair(Settings.Snapshot snapshot) {
+        Objects.requireNonNull(snapshot, "snapshot");
+        return new SettingsPairBytes(writeProfile(snapshot.standard()), writeProfile(snapshot.uunp()));
     }
 
     /**
-     * Writes one Settings profile in deterministic schema and encounter order.
+     * Reports whether decoded text exceeds the shared Settings one-MiB UTF-8 token limit.
+     *
+     * @param value decoded text to check
+     * @return true when the UTF-8 encoding exceeds the limit
+     */
+    static boolean exceedsTextLimit(String value) {
+        return JacksonJson.exceedsTextLimit(Objects.requireNonNull(value, "value"));
+    }
+
+    /**
+     * Writes one Settings Profile in deterministic schema and encounter order.
      * A single LF terminates the repository-owned canonical form; Settings readers do not depend on whitespace.
      *
-     * @param profile immutable profile to encode
+     * @param profile immutable Settings Profile to encode
      * @return canonical UTF-8 bytes
      * @throws SettingsFormatException when a value is non-finite, text or output exceeds resource limits,
-     *                                 or Jackson cannot encode the profile
+     *                                 or Jackson cannot encode the Settings Profile
      */
-    private static byte[] writeProfile(SettingsProfile profile) {
+    private static byte[] writeProfile(Settings.Profile profile) {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         try (JsonGenerator generator = JacksonJson.canonicalWriterFactory()
                 .createGenerator(ObjectWriteContext.empty(), output)) {
             generator.writeStartObject();
             generator.writeName("Defaults");
             generator.writeStartObject();
-            for (Map.Entry<String, DefaultValue> entry : profile.defaults().entrySet()) {
+            for (Map.Entry<String, Settings.DefaultSliderValue> entry : profile.defaults().entrySet()) {
                 String name = entry.getKey();
                 requireWritableText(name, child("/Defaults", name), "member name");
                 generator.writeName(name);
@@ -119,7 +127,7 @@ final class SettingsJacksonAdapter {
                     "Settings JSON could not be represented.");
         }
         byte[] bytes = output.toByteArray();
-        // Every serialized profile must remain acceptable to the same reader that
+        // Every serialized Settings Profile must remain acceptable to the same reader that
         // will consume it on Reload or the next application startup.
         if (bytes.length > JacksonJson.settingsMaximumDocumentBytes()) {
             throw new SettingsFormatException("SETTINGS_RESOURCE_LIMIT", "<detached-settings>", "/", 0, 0,
@@ -156,9 +164,9 @@ final class SettingsJacksonAdapter {
 
     /**
      * Reads one Settings source into detached collections, translating I/O and streaming failures before
-     * the caller can combine it with the other profile.
+     * the caller can combine it with the other Settings Profile.
      */
-    static SettingsProfile read(Path source, List<SettingsDiagnostic> diagnostics) {
+    static Settings.Profile read(Path source, List<Settings.Diagnostic> diagnostics) {
         long sourceSize;
         try {
             sourceSize = Files.size(source);
@@ -213,11 +221,11 @@ final class SettingsJacksonAdapter {
      * Some Jackson constraint exceptions omit their own location, so translating inside this lifetime preserves
      * the last trustworthy parser coordinate.
      */
-    private static SettingsProfile readProfile(JsonParser parser, Path source,
-                                               List<SettingsDiagnostic> diagnostics) {
+    private static Settings.Profile readProfile(JsonParser parser, Path source,
+                                                List<Settings.Diagnostic> diagnostics) {
         try {
             require(parser.nextToken(), JsonToken.START_OBJECT, source, "/", parser);
-            Map<String, DefaultValue> defaults = new LinkedHashMap<>();
+            Map<String, Settings.DefaultSliderValue> defaults = new LinkedHashMap<>();
             Map<String, Float> multipliers = new LinkedHashMap<>();
             List<String> inverted = new ArrayList<>();
             Set<String> rootNames = new LinkedHashSet<>();
@@ -235,7 +243,7 @@ final class SettingsJacksonAdapter {
                         case "Multipliers" -> readMultipliers(parser, valueToken, source, path, multipliers);
                         case "Inverted" -> readInverted(parser, valueToken, source, path, inverted);
                         default -> {
-                            diagnostics.add(new SettingsDiagnostic("SETTINGS_MEMBER_UNKNOWN", source.toString(), path,
+                            diagnostics.add(new Settings.Diagnostic("SETTINGS_MEMBER_UNKNOWN", source.toString(), path,
                                     "Unknown Settings member '" + name + "' was ignored."));
                             parser.skipChildren();
                         }
@@ -254,7 +262,7 @@ final class SettingsJacksonAdapter {
             if (parser.nextToken() != null)
                 throw failure("SETTINGS_TRAILING_DATA", source, "/", parser.currentTokenLocation(),
                         "Settings input contains trailing data.");
-            return new SettingsProfile(defaults, multipliers, inverted);
+            return new Settings.Profile(defaults, multipliers, inverted);
         } catch (SettingsFormatException exception) {
             throw exception;
         } catch (JacksonException exception) {
@@ -279,7 +287,8 @@ final class SettingsJacksonAdapter {
      * forward-compatible warnings for unknown fields inside each fixed-schema slider object.
      */
     private static void readDefaults(JsonParser parser, JsonToken token, Path source, String path,
-                                     Map<String, DefaultValue> destination, List<SettingsDiagnostic> diagnostics) {
+                                     Map<String, Settings.DefaultSliderValue> destination,
+                                     List<Settings.Diagnostic> diagnostics) {
         require(token, JsonToken.START_OBJECT, source, path, parser);
         Set<String> names = new LinkedHashSet<>();
         while (parser.nextToken() != JsonToken.END_OBJECT) {
@@ -302,12 +311,12 @@ final class SettingsJacksonAdapter {
                 else if ("valueBig".equals(field))
                     big = finiteFloat(parser, valueToken, source, fieldPath);
                 else {
-                    diagnostics.add(new SettingsDiagnostic("SETTINGS_MEMBER_UNKNOWN", source.toString(), fieldPath,
+                    diagnostics.add(new Settings.Diagnostic("SETTINGS_MEMBER_UNKNOWN", source.toString(), fieldPath,
                             "Unknown Settings member '" + field + "' was ignored."));
                     parser.skipChildren();
                 }
             }
-            destination.put(name, new DefaultValue(small, big));
+            destination.put(name, new Settings.DefaultSliderValue(small, big));
         }
     }
 
@@ -328,20 +337,19 @@ final class SettingsJacksonAdapter {
     }
 
     /**
-     * Reads string identities and canonically deduplicates them by first case-insensitive encounter.
+     * Reads string identities, enforcing the UTF-8 token limit on every parsed JSON string before
+     * {@link Settings.Profile} canonically deduplicates them by first case-insensitive encounter.
      */
     private static void readInverted(JsonParser parser, JsonToken token, Path source, String path,
                                      List<String> destination) {
         require(token, JsonToken.START_ARRAY, source, path, parser);
-        Set<String> identities = new LinkedHashSet<>();
         int index = 0;
         while ((token = parser.nextToken()) != JsonToken.END_ARRAY) {
             String itemPath = path + "/" + index++;
             require(token, JsonToken.VALUE_STRING, source, itemPath, parser);
             String value = parser.getString();
             requireTextLimit(source, itemPath, value, "string", parser);
-            if (identities.add(value.toLowerCase(Locale.ROOT)))
-                destination.add(value);
+            destination.add(value);
         }
     }
 
@@ -422,35 +430,11 @@ final class SettingsJacksonAdapter {
     }
 
     /**
-     * One Settings slider's effective endpoint defaults after omission handling.
+     * Pairwise read result containing both validated Settings Profiles and their ordered warnings.
      */
-    record DefaultValue(float valueSmall, float valueBig) {
-    }
-
-    /**
-     * Detached immutable Settings profile in canonical encounter order.
-     */
-    record SettingsProfile(Map<String, DefaultValue> defaults, Map<String, Float> multipliers,
-                           List<String> inverted) {
-        SettingsProfile {
-            defaults = Collections.unmodifiableMap(new LinkedHashMap<>(defaults));
-            multipliers = Collections.unmodifiableMap(new LinkedHashMap<>(multipliers));
-            inverted = List.copyOf(inverted);
-        }
-    }
-
-    /**
-     * Ordered forward-compatibility warning for one ignored Settings member.
-     */
-    record SettingsDiagnostic(String code, String source, String path, String message) {
-    }
-
-    /**
-     * Pairwise publication unit containing both validated profiles and their ordered warnings.
-     */
-    record SettingsCandidate(SettingsProfile standard, SettingsProfile uunp,
-                             List<SettingsDiagnostic> diagnostics) {
-        SettingsCandidate {
+    record ReadResult(Settings.Snapshot snapshot, List<Settings.Diagnostic> diagnostics) {
+        ReadResult {
+            Objects.requireNonNull(snapshot, "snapshot");
             diagnostics = List.copyOf(diagnostics);
         }
     }

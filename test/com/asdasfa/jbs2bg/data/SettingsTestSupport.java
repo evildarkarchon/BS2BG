@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -17,27 +16,24 @@ import com.asdasfa.jbs2bg.data.Settings.DefaultSliderValue;
  * any process-wide state.
  */
 public final class SettingsTestSupport {
-    private static final Settings.Profile EMPTY_PROFILE = new Settings.Profile(Map.of(), Map.of(), List.of());
-    private static final Settings.Snapshot EMPTY = new Settings.Snapshot(EMPTY_PROFILE, EMPTY_PROFILE);
-
     private SettingsTestSupport() {
     }
 
     /**
-     * Returns a read-only Settings view with empty Standard and UUNP profiles, for sessions and features whose test
-     * does not depend on Settings content.
+     * Returns a read-only Settings view with empty Standard and UUNP Settings Profiles, for sessions and features
+     * whose test does not depend on Settings content.
      *
      * @return view that always returns the same empty pair
      */
     public static Supplier<Settings.Snapshot> emptySettings() {
-        return SettingsTestSupport::emptySnapshot;
+        return Settings.Snapshot::empty;
     }
 
     /**
-     * @return immutable pair with empty Standard and UUNP profiles
+     * @return immutable pair with empty Standard and UUNP Settings Profiles
      */
     public static Settings.Snapshot emptySnapshot() {
-        return EMPTY;
+        return Settings.Snapshot.empty();
     }
 
     /**
@@ -138,10 +134,10 @@ public final class SettingsTestSupport {
                               List<String> uunpInverted) {
         try {
             Files.createDirectories(directory);
-            SettingsJacksonAdapter.SettingsCandidate candidate = new SettingsJacksonAdapter.SettingsCandidate(
-                    profile(standardDefaults, standardMultipliers, standardInverted),
-                    profile(uunpDefaults, uunpMultipliers, uunpInverted), Collections.emptyList());
-            SettingsJacksonAdapter.SettingsPairBytes pair = SettingsJacksonAdapter.writePair(candidate);
+            Settings.Snapshot snapshot = new Settings.Snapshot(
+                    new Settings.Profile(standardDefaults, standardMultipliers, standardInverted),
+                    new Settings.Profile(uunpDefaults, uunpMultipliers, uunpInverted));
+            SettingsJacksonAdapter.SettingsPairBytes pair = SettingsJacksonAdapter.writePair(snapshot);
             Files.write(directory.resolve("settings.json"), pair.standardUtf8());
             Files.write(directory.resolve("settings_UUNP.json"), pair.uunpUtf8());
         } catch (IOException exception) {
@@ -152,21 +148,8 @@ public final class SettingsTestSupport {
     /**
      * Fails fast with the formatted Settings failure so a fixture problem is not mistaken for the behavior under test.
      */
-    private static void requireSuccess(Settings.InitializationResult result) {
+    private static void requireSuccess(Settings.Result result) {
         if (!result.isSuccessful())
             throw new IllegalStateException(result.getFailure().orElseThrow().formatForDisplay());
-    }
-
-    /**
-     * Converts application endpoint values into one detached adapter profile.
-     */
-    private static SettingsJacksonAdapter.SettingsProfile profile(Map<String, DefaultSliderValue> defaults,
-                                                                  Map<String, Float> multipliers, List<String> inverted) {
-        Map<String, SettingsJacksonAdapter.DefaultValue> converted = new LinkedHashMap<>();
-        for (Map.Entry<String, DefaultSliderValue> entry : defaults.entrySet()) {
-            converted.put(entry.getKey(), new SettingsJacksonAdapter.DefaultValue(
-                    entry.getValue().getValueSmall(), entry.getValue().getValueBig()));
-        }
-        return new SettingsJacksonAdapter.SettingsProfile(converted, multipliers, inverted);
     }
 }

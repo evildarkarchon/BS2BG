@@ -6,13 +6,11 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 
 import com.asdasfa.jbs2bg.data.Settings;
 import com.asdasfa.jbs2bg.data.Settings.DefaultSliderValue;
-import com.asdasfa.jbs2bg.json.JacksonJson;
 import com.asdasfa.jbs2bg.workbench.GenerationPreferencesStore;
 import com.asdasfa.jbs2bg.workbench.WorkbenchFeature;
 
@@ -50,7 +48,7 @@ public final class SettingsFeature
      * @param settings       Settings store whose current pair seeds the drafts
      * @param initialization startup recovery, warning, or failure evidence
      */
-    public SettingsFeature(Settings settings, Settings.InitializationResult initialization) {
+    public SettingsFeature(Settings settings, Settings.Result initialization) {
         this(settings, initialization, Objects.requireNonNull(settings, "settings").directory(),
                 GenerationPreferencesStore.MigrationPolicy.READ_ONLY_FALLBACK);
     }
@@ -64,7 +62,7 @@ public final class SettingsFeature
      * @param preferencesDirectory directory owning the generation-preference document
      * @param migrationPolicy      explicit production migration or embedded read-only fallback policy
      */
-    public SettingsFeature(Settings settings, Settings.InitializationResult initialization,
+    public SettingsFeature(Settings settings, Settings.Result initialization,
                            Path preferencesDirectory, GenerationPreferencesStore.MigrationPolicy migrationPolicy) {
         this.settings = Objects.requireNonNull(settings, "settings");
         this.preferencesDirectory = Objects.requireNonNull(preferencesDirectory, "preferencesDirectory")
@@ -77,7 +75,7 @@ public final class SettingsFeature
         uunp = MutableProfile.from(baseline.uunp());
         selectedStandard = standard.firstName().orElse(null);
         selectedUunp = uunp.firstName().orElse(null);
-        List<Notice> startupNotices = new ArrayList<>(initializationNotices(initialization));
+        List<Notice> startupNotices = new ArrayList<>(resultNotices(initialization));
         try {
             omitRedundantSliders = Objects.requireNonNull(migrationPolicy, "migrationPolicy")
                     == GenerationPreferencesStore.MigrationPolicy.MIGRATE
@@ -422,11 +420,10 @@ public final class SettingsFeature
      * @param result detached persistence result
      * @return the committed Save frame with an optional continuation Reload effect
      */
-    private Update completeSave(long token, Settings.PersistenceResult result) {
+    private Update completeSave(long token, Settings.Result result) {
         Objects.requireNonNull(result, "result");
+        notices = resultNotices(result);
         if (!result.isSuccessful()) {
-            Settings.Failure failure = result.getFailure().orElseThrow();
-            notices = List.of(Notice.failure(failure));
             outcome = OutcomeKind.FAILED;
             publish();
             return new Update(false, frame);
@@ -437,7 +434,6 @@ public final class SettingsFeature
         uunp = MutableProfile.from(baseline.uunp());
         selectedStandard = retainSelection(standard, selectedStandard);
         selectedUunp = retainSelection(uunp, selectedUunp);
-        notices = result.getDiagnostics().stream().map(Notice::warning).toList();
         outcome = OutcomeKind.SAVED;
         publish();
         if (reloadAfterSaveToken == null || reloadAfterSaveToken != token)
@@ -447,9 +443,9 @@ public final class SettingsFeature
     }
 
     /** Commits a worker-owned Reload result while retaining the current draft when validation failed. */
-    private Update completeReload(Settings.InitializationResult result) {
+    private Update completeReload(Settings.Result result) {
         Objects.requireNonNull(result, "result");
-        notices = initializationNotices(result);
+        notices = resultNotices(result);
         if (!result.isSuccessful()) {
             outcome = OutcomeKind.FAILED;
             publish();
@@ -492,11 +488,11 @@ public final class SettingsFeature
         return accepted();
     }
 
-    /** Returns initialization diagnostics in feature-owned presentation vocabulary. */
-    private static List<Notice> initializationNotices(Settings.InitializationResult initialization) {
-        if (!initialization.isSuccessful())
-            return List.of(Notice.failure(initialization.getFailure().orElseThrow()));
-        return initialization.getDiagnostics().stream().map(Notice::warning).toList();
+    /** Returns Settings result diagnostics or failure in feature-owned presentation vocabulary. */
+    private static List<Notice> resultNotices(Settings.Result result) {
+        if (!result.isSuccessful())
+            return List.of(Notice.failure(result.getFailure().orElseThrow()));
+        return result.getDiagnostics().stream().map(Notice::warning).toList();
     }
 
     /** Validates one complete editor draft without mutating either profile. */
@@ -526,7 +522,7 @@ public final class SettingsFeature
         if (name.isBlank())
             return new Validation("SETTINGS_NAME_REQUIRED", "A Settings entry name is required.");
         // Settings names become either JSON member names or string tokens; both share the reader's UTF-8 limit.
-        if (JacksonJson.exceedsTextLimit(name))
+        if (Settings.Profile.exceedsNameLimit(name))
             return new Validation("SETTINGS_NAME_RESOURCE_LIMIT",
                     "A Settings entry name must not exceed 1 MiB when encoded as UTF-8.");
         if (!name.equals(original) && currentProfile().contains(name))
@@ -670,8 +666,8 @@ public final class SettingsFeature
             return names().stream().map(name -> {
                 DefaultSliderValue value = defaults.get(name);
                 return new EntryFrame(name,
-                        value == null ? Optional.empty() : Optional.of(value.getValueSmall()),
-                        value == null ? Optional.empty() : Optional.of(value.getValueBig()),
+                        value == null ? Optional.empty() : Optional.of(value.valueSmall()),
+                        value == null ? Optional.empty() : Optional.of(value.valueBig()),
                         Optional.ofNullable(multipliers.get(name)), isInverted(name));
             }).toList();
         }
@@ -682,8 +678,8 @@ public final class SettingsFeature
                 return Optional.empty();
             DefaultSliderValue value = defaults.get(name);
             return Optional.of(new EditorFrame(name, name,
-                    value == null ? "" : Float.toString(value.getValueSmall()),
-                    value == null ? "" : Float.toString(value.getValueBig()),
+                    value == null ? "" : Float.toString(value.valueSmall()),
+                    value == null ? "" : Float.toString(value.valueBig()),
                     multipliers.containsKey(name) ? Float.toString(multipliers.get(name)) : "",
                     isInverted(name)));
         }
@@ -712,13 +708,7 @@ public final class SettingsFeature
 
         /** Freezes the current profile without exposing mutable feature state. */
         private Settings.Profile snapshot() {
-            List<String> deduplicatedInverted = new ArrayList<>();
-            LinkedHashSet<String> identities = new LinkedHashSet<>();
-            for (String name : inverted) {
-                if (identities.add(name.toLowerCase(Locale.ROOT)))
-                    deduplicatedInverted.add(name);
-            }
-            return new Settings.Profile(defaults, multipliers, deduplicatedInverted);
+            return new Settings.Profile(defaults, multipliers, inverted);
         }
     }
 
@@ -877,7 +867,7 @@ public final class SettingsFeature
     }
 
     /** Completed atomic Save result returned by the application worker. */
-    public record SaveCompletion(long token, Settings.PersistenceResult result) implements Completion {
+    public record SaveCompletion(long token, Settings.Result result) implements Completion {
         /** Requires a positive token and complete Settings persistence result. */
         public SaveCompletion {
             if (token <= 0)
@@ -887,7 +877,7 @@ public final class SettingsFeature
     }
 
     /** Completed Reload/recovery result returned by the application worker. */
-    public record ReloadCompletion(long token, Settings.InitializationResult result) implements Completion {
+    public record ReloadCompletion(long token, Settings.Result result) implements Completion {
         /** Requires a positive token and complete Settings initialization result. */
         public ReloadCompletion {
             if (token <= 0)

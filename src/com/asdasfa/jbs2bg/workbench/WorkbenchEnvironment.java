@@ -21,7 +21,7 @@ import com.asdasfa.jbs2bg.data.Settings;
  */
 public final class WorkbenchEnvironment {
     private final Settings settings;
-    private final Settings.InitializationResult settingsStartup;
+    private final Settings.Result settingsStartup;
     private final Path preferencesDirectory;
     private final GenerationPreferencesStore.MigrationPolicy migrationPolicy;
     private final AppearancePreferencesSource appearancePreferences;
@@ -31,7 +31,7 @@ public final class WorkbenchEnvironment {
      * Creates one immutable environment; see {@link #of}, {@link #withAppearancePreferences} and
      * {@link #withPortraitDirectory} for the parameter contract.
      */
-    private WorkbenchEnvironment(Settings settings, Settings.InitializationResult settingsStartup,
+    private WorkbenchEnvironment(Settings settings, Settings.Result settingsStartup,
                                  Path preferencesDirectory, GenerationPreferencesStore.MigrationPolicy migrationPolicy,
                                  AppearancePreferencesSource appearancePreferences, Path portraitDirectory) {
         this.settings = Objects.requireNonNull(settings, "settings");
@@ -58,7 +58,7 @@ public final class WorkbenchEnvironment {
      * @return immutable environment
      * @throws NullPointerException when an argument is null
      */
-    public static WorkbenchEnvironment of(Settings settings, Settings.InitializationResult settingsStartup,
+    public static WorkbenchEnvironment of(Settings settings, Settings.Result settingsStartup,
                                           Path preferencesDirectory,
                                           GenerationPreferencesStore.MigrationPolicy migrationPolicy) {
         return new WorkbenchEnvironment(settings, settingsStartup, preferencesDirectory, migrationPolicy,
@@ -95,7 +95,7 @@ public final class WorkbenchEnvironment {
     }
 
     /** @return the Settings store's startup result */
-    public Settings.InitializationResult settingsStartup() {
+    public Settings.Result settingsStartup() {
         return settingsStartup;
     }
 

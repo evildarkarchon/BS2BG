@@ -99,26 +99,26 @@ final class SettingsJacksonAdapterTest {
         Files.copy(fixture("standard.json"), standard);
         Files.copy(fixture("uunp.json"), uunp);
 
-        Settings.InitializationResult loaded = store.reload();
+        Settings.Result loaded = store.reload();
 
         assertTrue(loaded.isSuccessful());
         assertEquals(List.of("/Defaults/Waist/FutureDefault", "/Future"),
                 loaded.getDiagnostics().stream().map(Settings.Diagnostic::getPath).toList());
-        assertEquals(2f, store.getMultiplier("Exponent"));
-        assertEquals(2f, store.getMultiplierUUNP("Arms"));
-        assertTrue(store.isInverted("Waist"));
+        assertEquals(2f, store.snapshot().standard().multiplier("Exponent"));
+        assertEquals(2f, store.snapshot().uunp().multiplier("Arms"));
+        assertTrue(store.snapshot().standard().isInverted("Waist"));
 
         Files.copy(fixture("duplicate-uunp.json"), uunp, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        Settings.InitializationResult rejected = store.reload();
+        Settings.Result rejected = store.reload();
 
         assertFalse(rejected.isSuccessful());
         Settings.Failure failure = rejected.getFailure().orElseThrow();
         assertEquals("SETTINGS_MEMBER_DUPLICATE", failure.getCode());
         assertEquals(uunp.toString(), failure.getSource());
         assertEquals("/Defaults/Arms/valueSmall", failure.getPath());
-        assertEquals(2f, store.getMultiplier("Exponent"));
-        assertEquals(2f, store.getMultiplierUUNP("Arms"));
-        assertTrue(store.isInverted("Waist"));
+        assertEquals(2f, store.snapshot().standard().multiplier("Exponent"));
+        assertEquals(2f, store.snapshot().uunp().multiplier("Arms"));
+        assertTrue(store.snapshot().standard().isInverted("Waist"));
     }
 
     /**
@@ -145,15 +145,15 @@ final class SettingsJacksonAdapterTest {
         for (InvalidProductionFixture invalid : invalidFixtures) {
             Files.copy(fixture(invalid.name()), standard, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
 
-            Settings.InitializationResult rejected = store.reload();
+            Settings.Result rejected = store.reload();
 
             assertFalse(rejected.isSuccessful(), invalid.name());
             Settings.Failure failure = rejected.getFailure().orElseThrow();
             assertEquals(invalid.code(), failure.getCode(), invalid.name());
             assertEquals(invalid.path(), failure.getPath(), invalid.name());
-            assertEquals(2f, store.getMultiplier("Exponent"), invalid.name());
-            assertEquals(2f, store.getMultiplierUUNP("Arms"), invalid.name());
-            assertTrue(store.isInverted("Waist"), invalid.name());
+            assertEquals(2f, store.snapshot().standard().multiplier("Exponent"), invalid.name());
+            assertEquals(2f, store.snapshot().uunp().multiplier("Arms"), invalid.name());
+            assertTrue(store.snapshot().standard().isInverted("Waist"), invalid.name());
         }
     }
 
@@ -164,7 +164,7 @@ final class SettingsJacksonAdapterTest {
     void missingWorkingDirectoryProducesTheOwnedLockFailure(@TempDir Path directory) {
         Path missing = directory.resolve("missing");
 
-        Settings.InitializationResult rejected = new Settings(missing).reload();
+        Settings.Result rejected = new Settings(missing).reload();
 
         assertFalse(rejected.isSuccessful());
         Settings.Failure failure = rejected.getFailure().orElseThrow();
@@ -183,17 +183,17 @@ final class SettingsJacksonAdapterTest {
     @Test
     void missingSettingsAreCreatedAsOneCanonicalPair(@TempDir Path directory) throws IOException {
         Settings store = new Settings(directory);
-        Settings.InitializationResult result = store.reload();
+        Settings.Result result = store.reload();
 
         assertTrue(result.isSuccessful());
         Path standard = directory.resolve("settings.json");
         Path uunp = directory.resolve("settings_UUNP.json");
-        SettingsJacksonAdapter.SettingsCandidate candidate = SettingsJacksonAdapter.readPair(standard, uunp);
-        SettingsJacksonAdapter.SettingsPairBytes canonical = SettingsJacksonAdapter.writePair(candidate);
+        SettingsJacksonAdapter.ReadResult read = SettingsJacksonAdapter.readPair(standard, uunp);
+        SettingsJacksonAdapter.SettingsPairBytes canonical = SettingsJacksonAdapter.writePair(read.snapshot());
         assertArrayEquals(canonical.standardUtf8(), Files.readAllBytes(standard));
         assertArrayEquals(canonical.uunpUtf8(), Files.readAllBytes(uunp));
-        assertEquals(20, store.getDefaultValueSmall("Breasts"));
-        assertEquals(100, store.getDefaultValueSmallUUNP("Breasts"));
+        assertEquals(20, store.snapshot().standard().defaultSmallPercentage("Breasts"));
+        assertEquals(100, store.snapshot().uunp().defaultSmallPercentage("Breasts"));
         try (var entries = Files.list(directory)) {
             assertTrue(entries.noneMatch(path -> path.getFileName().toString().startsWith(".bs2bg-settings-")));
         }
@@ -219,14 +219,14 @@ final class SettingsJacksonAdapterTest {
                 standard, uunp);
         Files.copy(fixture("standard.canonical.json"), standard);
 
-        Settings.InitializationResult result = store.reload();
+        Settings.Result result = store.reload();
 
         assertTrue(result.isSuccessful());
         assertEquals("SETTINGS_PUBLICATION_RECOVERED", result.getDiagnostics().getFirst().getCode());
         assertArrayEquals(priorStandard, Files.readAllBytes(standard));
         assertArrayEquals(priorUunp, Files.readAllBytes(uunp));
         assertFalse(Files.exists(transaction));
-        assertEquals(2f, store.getMultiplierUUNP("Arms"));
+        assertEquals(2f, store.snapshot().uunp().multiplier("Arms"));
     }
 
     /**
@@ -244,15 +244,15 @@ final class SettingsJacksonAdapterTest {
         Path uunp = directory.resolve("settings_UUNP.json");
         Files.copy(fixture("standard.json"), standard);
 
-        Settings.InitializationResult result = store.reload();
+        Settings.Result result = store.reload();
 
         assertTrue(result.isSuccessful());
         assertTrue(Files.isRegularFile(uunp));
-        assertEquals(2f, store.getMultiplier("Exponent"));
-        assertEquals(1f, store.getMultiplierUUNP("Arms"));
-        assertEquals(100, store.getDefaultValueSmallUUNP("Arms"));
-        SettingsJacksonAdapter.SettingsCandidate published = SettingsJacksonAdapter.readPair(standard, uunp);
-        SettingsJacksonAdapter.SettingsPairBytes canonical = SettingsJacksonAdapter.writePair(published);
+        assertEquals(2f, store.snapshot().standard().multiplier("Exponent"));
+        assertEquals(1f, store.snapshot().uunp().multiplier("Arms"));
+        assertEquals(100, store.snapshot().uunp().defaultSmallPercentage("Arms"));
+        SettingsJacksonAdapter.ReadResult published = SettingsJacksonAdapter.readPair(standard, uunp);
+        SettingsJacksonAdapter.SettingsPairBytes canonical = SettingsJacksonAdapter.writePair(published.snapshot());
         assertArrayEquals(canonical.standardUtf8(), Files.readAllBytes(standard));
         assertArrayEquals(canonical.uunpUtf8(), Files.readAllBytes(uunp));
     }
@@ -271,10 +271,10 @@ final class SettingsJacksonAdapterTest {
         Files.copy(fixture("uunp.json"), directory.resolve("settings_UUNP.json"));
         assertTrue(store.reload().isSuccessful());
 
-        assertThrows(UnsupportedOperationException.class, () -> store.getDefaultsMap().clear());
-        assertThrows(UnsupportedOperationException.class, () -> store.getDefaultsMapUUNP().clear());
-        assertEquals(0, store.getDefaultValueSmall("Waist"));
-        assertEquals(100, store.getDefaultValueSmallUUNP("Arms"));
+        assertThrows(UnsupportedOperationException.class, () -> store.snapshot().standard().defaults().clear());
+        assertThrows(UnsupportedOperationException.class, () -> store.snapshot().uunp().defaults().clear());
+        assertEquals(0, store.snapshot().standard().defaultSmallPercentage("Waist"));
+        assertEquals(100, store.snapshot().uunp().defaultSmallPercentage("Arms"));
     }
 
     /**
@@ -323,11 +323,11 @@ final class SettingsJacksonAdapterTest {
         Settings.Profile editedStandard = new Settings.Profile(loaded.standard().defaults(),
                 standardMultipliers, loaded.standard().inverted());
 
-        Settings.PersistenceResult persisted = store.persist(new Settings.Snapshot(editedStandard, loaded.uunp()));
+        Settings.Result persisted = store.persist(new Settings.Snapshot(editedStandard, loaded.uunp()));
 
         assertTrue(persisted.isSuccessful());
         assertTrue(persisted.getDiagnostics().isEmpty());
-        assertEquals(2f, store.getMultiplier("Waist"));
+        assertEquals(2f, store.snapshot().standard().multiplier("Waist"));
         ProjectSession session = ProjectSessions.create(store::snapshot);
         ProjectOutcome opened = session.open(Path.of("test-resources", "projects",
                 "legacy-project-semantics.jbs2bg"));
@@ -361,13 +361,13 @@ final class SettingsJacksonAdapterTest {
                 loaded.standard().defaults(), multipliers, loaded.standard().inverted()), loaded.uunp());
         failRelease.set(true);
 
-        Settings.PersistenceResult result = store.persist(replacement);
+        Settings.Result result = store.persist(replacement);
 
         assertTrue(result.isSuccessful());
         assertEquals("SETTINGS_LOCK_RELEASE_FAILED", result.getDiagnostics().getLast().getCode());
-        assertEquals(7f, store.getMultiplier("Waist"));
+        assertEquals(7f, store.snapshot().standard().multiplier("Waist"));
         assertEquals(7f, SettingsJacksonAdapter.readPair(directory.resolve("settings.json"),
-                directory.resolve("settings_UUNP.json")).standard().multipliers().get("Waist"));
+                directory.resolve("settings_UUNP.json")).snapshot().standard().multipliers().get("Waist"));
     }
 
     /** Cancellation of a clean paired read reaches the commit callback once without changing live or disk state. */
@@ -448,13 +448,13 @@ final class SettingsJacksonAdapterTest {
             throw new IOException("injected post-commit lock release failure");
         });
 
-        Settings.InitializationResult result = store.reload();
+        Settings.Result result = store.reload();
 
         assertTrue(result.isSuccessful());
         assertEquals("SETTINGS_LOCK_RELEASE_FAILED", result.getDiagnostics().getLast().getCode());
         assertTrue(Files.isRegularFile(directory.resolve("settings.json")));
         assertTrue(Files.isRegularFile(directory.resolve("settings_UUNP.json")));
-        assertEquals(20, store.getDefaultValueSmall("Breasts"));
+        assertEquals(20, store.snapshot().standard().defaultSmallPercentage("Breasts"));
     }
 
     /** A failed pair read followed by lock-close trouble cannot replace the prior live Settings value. */
@@ -468,7 +468,7 @@ final class SettingsJacksonAdapterTest {
         });
         Settings.Snapshot before = store.snapshot();
 
-        Settings.InitializationResult result = store.reload();
+        Settings.Result result = store.reload();
 
         assertFalse(result.isSuccessful());
         assertEquals(before, store.snapshot());
@@ -482,7 +482,7 @@ final class SettingsJacksonAdapterTest {
         assertTrue(store.reload().isSuccessful());
         Settings.Snapshot before = store.snapshot();
 
-        Settings.PersistenceResult result;
+        Settings.Result result;
         try (DirectoryTransactionLock lock = SettingsPairPublisher.acquire(directory)) {
             assertNotNull(lock);
             result = store.persist(before);
@@ -497,37 +497,38 @@ final class SettingsJacksonAdapterTest {
      * Verifies paired semantics, forward-compatible warnings, float conversion, and first-entry deduplication.
      */
     @Test
-    void pairedFixtureProducesOneDetachedCandidateWithDefaultsWarningsAndDeduplication() {
-        SettingsJacksonAdapter.SettingsCandidate candidate = SettingsJacksonAdapter.readPair(
+    void pairedFixtureProducesOneDetachedReadResultWithDefaultsWarningsAndDeduplication() {
+        SettingsJacksonAdapter.ReadResult read = SettingsJacksonAdapter.readPair(
                 fixture("standard.json"), fixture("uunp.json"));
+        Settings.Snapshot snapshot = read.snapshot();
 
-        assertEquals(0f, candidate.standard().defaults().get("Waist").valueSmall());
-        assertEquals(1f, candidate.standard().defaults().get("Waist").valueBig());
+        assertEquals(0f, snapshot.standard().defaults().get("Waist").valueSmall());
+        assertEquals(1f, snapshot.standard().defaults().get("Waist").valueBig());
         assertEquals(Float.intBitsToFloat(0x80000000),
-                candidate.standard().multipliers().get("SignedZero"));
-        assertEquals(2f, candidate.standard().multipliers().get("Exponent"));
-        assertEquals(0f, candidate.standard().multipliers().get("Underflow"));
-        assertEquals(0.5f, candidate.standard().defaults().get("Ångström/形").valueSmall());
-        assertEquals(List.of("Waist", "Ångström/形"), candidate.standard().inverted());
+                snapshot.standard().multipliers().get("SignedZero"));
+        assertEquals(2f, snapshot.standard().multipliers().get("Exponent"));
+        assertEquals(0f, snapshot.standard().multipliers().get("Underflow"));
+        assertEquals(0.5f, snapshot.standard().defaults().get("Ångström/形").valueSmall());
+        assertEquals(List.of("Waist", "Ångström/形"), snapshot.standard().inverted());
         assertEquals(List.of("/Defaults/Waist/FutureDefault", "/Future"),
-                candidate.diagnostics().stream().map(SettingsJacksonAdapter.SettingsDiagnostic::path).toList());
+                read.diagnostics().stream().map(Settings.Diagnostic::getPath).toList());
         assertEquals(List.of("SETTINGS_MEMBER_UNKNOWN", "SETTINGS_MEMBER_UNKNOWN"),
-                candidate.diagnostics().stream().map(SettingsJacksonAdapter.SettingsDiagnostic::code).toList());
-        assertEquals(2f, candidate.uunp().multipliers().get("Arms"));
+                read.diagnostics().stream().map(Settings.Diagnostic::getCode).toList());
+        assertEquals(2f, snapshot.uunp().multipliers().get("Arms"));
     }
 
     /**
-     * Freezes the Settings writer's canonical UTF-8 bytes for both profiles and verifies that
+     * Freezes the Settings writer's canonical UTF-8 bytes for both Settings Profiles and verifies that
      * callers cannot mutate the pair after construction.
      *
      * @throws IOException when a permanent fixture cannot be read
      */
     @Test
     void canonicalPairWritingMatchesPermanentGoldensAndDefensivelyOwnsBytes() throws IOException {
-        SettingsJacksonAdapter.SettingsCandidate candidate = SettingsJacksonAdapter.readPair(
+        SettingsJacksonAdapter.ReadResult read = SettingsJacksonAdapter.readPair(
                 fixture("standard.json"), fixture("uunp.json"));
 
-        SettingsJacksonAdapter.SettingsPairBytes encoded = SettingsJacksonAdapter.writePair(candidate);
+        SettingsJacksonAdapter.SettingsPairBytes encoded = SettingsJacksonAdapter.writePair(read.snapshot());
 
         byte[] expectedStandard = canonicalFixtureBytes("standard.canonical.json");
         byte[] expectedUunp = canonicalFixtureBytes("uunp.canonical.json");
@@ -662,27 +663,23 @@ final class SettingsJacksonAdapterTest {
     @Test
     void writerRejectsOversizedSliderNamesThatCannotBeReopened() {
         String oversizedName = "x".repeat(1024 * 1024 + 1);
-        SettingsJacksonAdapter.SettingsProfile empty = new SettingsJacksonAdapter.SettingsProfile(
-                Map.of(), Map.of(), List.of());
-        SettingsJacksonAdapter.SettingsProfile oversizedDefault = new SettingsJacksonAdapter.SettingsProfile(
-                Map.of(oversizedName, new SettingsJacksonAdapter.DefaultValue(0f, 1f)), Map.of(), List.of());
-        SettingsJacksonAdapter.SettingsProfile oversizedMultiplier = new SettingsJacksonAdapter.SettingsProfile(
+        Settings.Profile empty = Settings.Profile.empty();
+        Settings.Profile oversizedDefault = new Settings.Profile(
+                Map.of(oversizedName, new Settings.DefaultSliderValue(0f, 1f)), Map.of(), List.of());
+        Settings.Profile oversizedMultiplier = new Settings.Profile(
                 Map.of(), Map.of(oversizedName, Float.valueOf(1f)), List.of());
-        SettingsJacksonAdapter.SettingsProfile oversizedInverted = new SettingsJacksonAdapter.SettingsProfile(
+        Settings.Profile oversizedInverted = new Settings.Profile(
                 Map.of(), Map.of(), List.of(oversizedName));
 
         SettingsJacksonAdapter.SettingsFormatException defaultFailure = assertThrows(
                 SettingsJacksonAdapter.SettingsFormatException.class,
-                () -> SettingsJacksonAdapter.writePair(new SettingsJacksonAdapter.SettingsCandidate(
-                        oversizedDefault, empty, List.of())));
+                () -> SettingsJacksonAdapter.writePair(new Settings.Snapshot(oversizedDefault, empty)));
         SettingsJacksonAdapter.SettingsFormatException multiplierFailure = assertThrows(
                 SettingsJacksonAdapter.SettingsFormatException.class,
-                () -> SettingsJacksonAdapter.writePair(new SettingsJacksonAdapter.SettingsCandidate(
-                        oversizedMultiplier, empty, List.of())));
+                () -> SettingsJacksonAdapter.writePair(new Settings.Snapshot(oversizedMultiplier, empty)));
         SettingsJacksonAdapter.SettingsFormatException invertedFailure = assertThrows(
                 SettingsJacksonAdapter.SettingsFormatException.class,
-                () -> SettingsJacksonAdapter.writePair(new SettingsJacksonAdapter.SettingsCandidate(
-                        oversizedInverted, empty, List.of())));
+                () -> SettingsJacksonAdapter.writePair(new Settings.Snapshot(oversizedInverted, empty)));
 
         assertEquals("SETTINGS_RESOURCE_LIMIT", defaultFailure.code());
         assertEquals("SETTINGS_RESOURCE_LIMIT", multiplierFailure.code());
@@ -691,24 +688,21 @@ final class SettingsJacksonAdapterTest {
     }
 
     /**
-     * Rejects a canonical profile whose individually valid names collectively
+     * Rejects a canonical Settings Profile whose individually valid names collectively
      * exceed the Settings reader's eight-MiB document boundary.
      */
     @Test
     void writerRejectsDocumentLargerThanReaderLimit() {
-        Map<String, SettingsJacksonAdapter.DefaultValue> defaults = new LinkedHashMap<>();
+        Map<String, Settings.DefaultSliderValue> defaults = new LinkedHashMap<>();
         String nameSuffix = "x".repeat(1024 * 1024 - 2);
         for (int index = 0; index < 9; index++)
-            defaults.put(index + nameSuffix, new SettingsJacksonAdapter.DefaultValue(0f, 1f));
-        SettingsJacksonAdapter.SettingsProfile oversized = new SettingsJacksonAdapter.SettingsProfile(
-                defaults, Map.of(), List.of());
-        SettingsJacksonAdapter.SettingsProfile empty = new SettingsJacksonAdapter.SettingsProfile(
-                Map.of(), Map.of(), List.of());
+            defaults.put(index + nameSuffix, new Settings.DefaultSliderValue(0f, 1f));
+        Settings.Profile oversized = new Settings.Profile(defaults, Map.of(), List.of());
+        Settings.Profile empty = Settings.Profile.empty();
 
         SettingsJacksonAdapter.SettingsFormatException exception = assertThrows(
                 SettingsJacksonAdapter.SettingsFormatException.class,
-                () -> SettingsJacksonAdapter.writePair(new SettingsJacksonAdapter.SettingsCandidate(
-                        oversized, empty, List.of())));
+                () -> SettingsJacksonAdapter.writePair(new Settings.Snapshot(oversized, empty)));
 
         assertEquals("SETTINGS_RESOURCE_LIMIT", exception.code());
         assertEquals("/", exception.path());
@@ -716,11 +710,11 @@ final class SettingsJacksonAdapterTest {
 
     /**
      * Treats the pair as the atomic publication value: a later failed construction cannot alter the
-     * previously returned candidate, and none of its nested collections are mutable.
+     * previously returned read result, and none of its nested collections are mutable.
      */
     @Test
-    void candidateIsImmutableAndFailedSecondDocumentCannotChangePublishedPair() {
-        SettingsJacksonAdapter.SettingsCandidate published = SettingsJacksonAdapter.readPair(
+    void readResultIsImmutableAndFailedSecondDocumentCannotChangePublishedPair() {
+        SettingsJacksonAdapter.ReadResult published = SettingsJacksonAdapter.readPair(
                 fixture("standard.json"), fixture("uunp.json"));
 
         SettingsJacksonAdapter.SettingsFormatException exception = assertThrows(
@@ -729,10 +723,10 @@ final class SettingsJacksonAdapterTest {
 
         assertEquals("SETTINGS_MEMBER_DUPLICATE", exception.code());
         assertEquals("/Defaults/Arms/valueSmall", exception.path());
-        assertEquals(2f, published.uunp().multipliers().get("Arms"));
-        assertThrows(UnsupportedOperationException.class, () -> published.standard().defaults().clear());
-        assertThrows(UnsupportedOperationException.class, () -> published.standard().multipliers().clear());
-        assertThrows(UnsupportedOperationException.class, () -> published.standard().inverted().clear());
+        assertEquals(2f, published.snapshot().uunp().multipliers().get("Arms"));
+        assertThrows(UnsupportedOperationException.class, () -> published.snapshot().standard().defaults().clear());
+        assertThrows(UnsupportedOperationException.class, () -> published.snapshot().standard().multipliers().clear());
+        assertThrows(UnsupportedOperationException.class, () -> published.snapshot().standard().inverted().clear());
         assertThrows(UnsupportedOperationException.class, () -> published.diagnostics().clear());
     }
 

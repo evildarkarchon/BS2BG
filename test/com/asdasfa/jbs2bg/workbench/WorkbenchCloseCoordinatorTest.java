@@ -132,7 +132,7 @@ final class WorkbenchCloseCoordinatorTest {
         assertTrue(flow.frame().closed());
         assertTrue(close.isFinalClose());
         assertEquals(1, host.closeCount());
-        assertEquals(1f, fixture.settings().getMultiplier("Waist"));
+        assertEquals(1f, fixture.settings().snapshot().standard().multiplier("Waist"));
         close.close();
     }
 
@@ -170,7 +170,7 @@ final class WorkbenchCloseCoordinatorTest {
         worker.runNextAsync().join();
         drain(publication);
 
-        assertEquals(2f, fixture.settings().getMultiplier("Waist"));
+        assertEquals(2f, fixture.settings().snapshot().standard().multiplier("Waist"));
         assertTrue(flow.frame().sequence() > sequenceBeforeSave);
         assertEquals(List.of("pair=true"), host.settingsRefreshes());
         assertEquals(List.of(editorFocus), host.focusRestores());
@@ -197,7 +197,7 @@ final class WorkbenchCloseCoordinatorTest {
         editWaistMultiplier(settingsFeature, "2");
         close.requestClose();
 
-        assertEquals(2f, fixture.settings().getMultiplier("Waist"));
+        assertEquals(2f, fixture.settings().snapshot().standard().multiplier("Waist"));
         assertEquals(List.of("pair=true"), host.settingsRefreshes());
         assertTrue(flow.frame().closed());
         assertTrue(close.isFinalClose());
@@ -279,7 +279,7 @@ final class WorkbenchCloseCoordinatorTest {
         worker.runNextAsync().join();
         drain(publication);
 
-        assertEquals(2f, fixture.settings().getMultiplier("Waist"));
+        assertEquals(2f, fixture.settings().snapshot().standard().multiplier("Waist"));
         assertFalse(flow.frame().closed());
         assertFalse(close.isFinalClose());
         assertEquals(0, host.closeCount());
@@ -337,7 +337,7 @@ final class WorkbenchCloseCoordinatorTest {
         worker.runNextAsync().join();
         drain(publication);
 
-        assertEquals(2f, fixture.settings().getMultiplier("Waist"));
+        assertEquals(2f, fixture.settings().snapshot().standard().multiplier("Waist"));
         assertTrue(flow.frame().closed());
         assertTrue(close.isFinalClose());
         assertEquals(1, host.closeCount());

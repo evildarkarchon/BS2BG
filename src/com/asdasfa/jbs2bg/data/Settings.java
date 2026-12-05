@@ -6,10 +6,13 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
@@ -31,7 +34,7 @@ import com.asdasfa.jbs2bg.storage.DirectoryTransactionLock;
 public final class Settings {
     private final Path directory;
     private final LockClose lockClose;
-    private volatile LiveSettings liveSettings = LiveSettings.empty();
+    private volatile Snapshot snapshot = Snapshot.empty();
 
     /**
      * Creates a store bound to one Settings directory. The store holds an empty pair until its first
@@ -64,12 +67,12 @@ public final class Settings {
     }
 
     /**
-     * Recovers, loads, and validates the Standard and UUNP Settings documents before making either profile current.
-     * Startup and the Workbench's Reload both use this operation.
+     * Recovers, loads, and validates the Standard and UUNP Settings documents before making either Settings Profile
+     * current. Startup and the Workbench's Reload both use this operation.
      *
      * @return success with ordered warnings, or one stable failure without partial current-pair mutation
      */
-    public synchronized InitializationResult reload() {
+    public synchronized Result reload() {
         return reload(() -> true);
     }
 
@@ -81,7 +84,7 @@ public final class Settings {
      * @return reloaded Settings and warnings, or a classified failure with the prior current pair retained
      * @throws CancellationException when commit admission rejects an accepted cancellation
      */
-    public synchronized InitializationResult reload(BooleanSupplier commitAdmission) {
+    public synchronized Result reload(BooleanSupplier commitAdmission) {
         Objects.requireNonNull(commitAdmission, "commitAdmission");
         Path standardSource = directory.resolve("settings.json");
         Path uunpSource = directory.resolve("settings_UUNP.json");
@@ -95,12 +98,12 @@ public final class Settings {
             return true;
         };
         boolean recovered = false;
-        SettingsJacksonAdapter.SettingsCandidate candidate = null;
+        SettingsJacksonAdapter.ReadResult loaded = null;
         DirectoryTransactionLock directoryLock;
         try {
             directoryLock = SettingsPairPublisher.acquire(directory);
         } catch (IOException exception) {
-            return InitializationResult.failure(Failure.fromIo("SETTINGS_LOCK_FAILED", directory, exception));
+            return Result.failure(Failure.fromIo("SETTINGS_LOCK_FAILED", directory, exception));
         }
         Failure loadFailure = null;
         IOException closeFailure = null;
@@ -112,7 +115,7 @@ public final class Settings {
             }
             if (loadFailure == null) {
                 try {
-                    candidate = loadCandidate(directoryLock, standardSource, uunpSource, beginCommitOnce);
+                    loaded = loadPair(directoryLock, standardSource, uunpSource, beginCommitOnce);
                     beginCommitOnce.getAsBoolean();
                 } catch (SettingsJacksonAdapter.SettingsFormatException exception) {
                     loadFailure = Failure.fromAdapter(exception);
@@ -128,88 +131,78 @@ public final class Settings {
             }
         }
         if (loadFailure != null)
-            return InitializationResult.failure(loadFailure);
+            return Result.failure(loadFailure);
         if (closeFailure != null && !commitStarted.get())
-            return InitializationResult.failure(Failure.fromIo("SETTINGS_LOCK_FAILED", directory, closeFailure));
+            return Result.failure(Failure.fromIo("SETTINGS_LOCK_FAILED", directory, closeFailure));
 
         // Once recovery or publication crossed the commit boundary, live Settings must follow the committed files.
-        publish(candidate);
+        snapshot = loaded.snapshot();
         List<Diagnostic> diagnostics = new ArrayList<>();
         if (recovered)
             diagnostics.add(Diagnostic.recovered(directory));
-        diagnostics.addAll(candidate.diagnostics().stream().map(Diagnostic::fromAdapter).toList());
+        diagnostics.addAll(loaded.diagnostics());
         if (closeFailure != null)
             diagnostics.add(Diagnostic.lockReleaseFailed(directory));
-        return InitializationResult.success(diagnostics);
+        return Result.success(diagnostics);
     }
 
     /**
      * Reads an existing pair while cancellation is still possible, or enters commit before creating a missing pair.
      * The caller owns the directory lock throughout this method.
      */
-    private static SettingsJacksonAdapter.SettingsCandidate loadCandidate(DirectoryTransactionLock directoryLock,
-                                                                          Path standardSource, Path uunpSource,
-                                                                          BooleanSupplier beginCommit)
+    private static SettingsJacksonAdapter.ReadResult loadPair(DirectoryTransactionLock directoryLock,
+                                                              Path standardSource, Path uunpSource,
+                                                              BooleanSupplier beginCommit)
             throws IOException {
         boolean standardExists = Files.exists(standardSource);
         boolean uunpExists = Files.exists(uunpSource);
         if (standardExists && uunpExists)
             return SettingsJacksonAdapter.readPair(standardSource, uunpSource);
 
-        SettingsJacksonAdapter.SettingsCandidate defaults = defaultCandidate();
-        List<SettingsJacksonAdapter.SettingsDiagnostic> diagnostics = new ArrayList<>();
-        SettingsJacksonAdapter.SettingsProfile standard = standardExists
+        Snapshot defaults = defaultSnapshot();
+        List<Diagnostic> diagnostics = new ArrayList<>();
+        Profile standard = standardExists
                 ? SettingsJacksonAdapter.read(standardSource, diagnostics) : defaults.standard();
-        SettingsJacksonAdapter.SettingsProfile uunp = uunpExists
+        Profile uunp = uunpExists
                 ? SettingsJacksonAdapter.read(uunpSource, diagnostics) : defaults.uunp();
-        SettingsJacksonAdapter.SettingsCandidate candidate = new SettingsJacksonAdapter.SettingsCandidate(
-                standard, uunp, diagnostics);
-        SettingsJacksonAdapter.SettingsPairBytes encoded = SettingsJacksonAdapter.writePair(candidate);
+        Snapshot replacement = new Snapshot(standard, uunp);
+        SettingsJacksonAdapter.SettingsPairBytes encoded = SettingsJacksonAdapter.writePair(replacement);
         if (!beginCommit.getAsBoolean())
             throw new CancellationException("Settings initialization cancelled before first-run publication.");
         SettingsPairPublisher.publish(directoryLock, encoded);
-        return candidate;
+        return new SettingsJacksonAdapter.ReadResult(replacement, diagnostics);
     }
 
     /**
-     * Builds the exact legacy defaults as one detached candidate for first-run paired publication.
+     * Builds the exact legacy defaults as one detached pair for first-run paired publication.
      */
-    private static SettingsJacksonAdapter.SettingsCandidate defaultCandidate() {
-        Map<String, SettingsJacksonAdapter.DefaultValue> standardDefaults = new LinkedHashMap<>();
-        standardDefaults.put("Breasts", new SettingsJacksonAdapter.DefaultValue(0.2f, 1f));
-        standardDefaults.put("BreastsSmall", new SettingsJacksonAdapter.DefaultValue(1f, 1f));
-        standardDefaults.put("NippleDistance", new SettingsJacksonAdapter.DefaultValue(1f, 1f));
-        standardDefaults.put("NippleSize", new SettingsJacksonAdapter.DefaultValue(1f, 1f));
-        standardDefaults.put("ButtCrack", new SettingsJacksonAdapter.DefaultValue(1f, 1f));
-        standardDefaults.put("Butt", new SettingsJacksonAdapter.DefaultValue(0f, 1f));
-        standardDefaults.put("ButtSmall", new SettingsJacksonAdapter.DefaultValue(1f, 1f));
-        standardDefaults.put("Waist", new SettingsJacksonAdapter.DefaultValue(0f, 1f));
-        standardDefaults.put("Legs", new SettingsJacksonAdapter.DefaultValue(0f, 1f));
-        standardDefaults.put("Ankles", new SettingsJacksonAdapter.DefaultValue(1f, 1f));
-        standardDefaults.put("Arms", new SettingsJacksonAdapter.DefaultValue(0f, 1f));
-        standardDefaults.put("ShoulderWidth", new SettingsJacksonAdapter.DefaultValue(1f, 1f));
+    private static Snapshot defaultSnapshot() {
+        Map<String, DefaultSliderValue> standardDefaults = new LinkedHashMap<>();
+        standardDefaults.put("Breasts", new DefaultSliderValue(0.2f, 1f));
+        standardDefaults.put("BreastsSmall", new DefaultSliderValue(1f, 1f));
+        standardDefaults.put("NippleDistance", new DefaultSliderValue(1f, 1f));
+        standardDefaults.put("NippleSize", new DefaultSliderValue(1f, 1f));
+        standardDefaults.put("ButtCrack", new DefaultSliderValue(1f, 1f));
+        standardDefaults.put("Butt", new DefaultSliderValue(0f, 1f));
+        standardDefaults.put("ButtSmall", new DefaultSliderValue(1f, 1f));
+        standardDefaults.put("Waist", new DefaultSliderValue(0f, 1f));
+        standardDefaults.put("Legs", new DefaultSliderValue(0f, 1f));
+        standardDefaults.put("Ankles", new DefaultSliderValue(1f, 1f));
+        standardDefaults.put("Arms", new DefaultSliderValue(0f, 1f));
+        standardDefaults.put("ShoulderWidth", new DefaultSliderValue(1f, 1f));
 
-        Map<String, SettingsJacksonAdapter.DefaultValue> uunpDefaults = new LinkedHashMap<>();
+        Map<String, DefaultSliderValue> uunpDefaults = new LinkedHashMap<>();
         for (String name : List.of("Breasts", "BreastsSmall", "NippleDistance", "NippleSize", "Arms",
                 "ShoulderWidth", "ButtCrack", "Butt", "ButtSmall", "Legs")) {
-            uunpDefaults.put(name, new SettingsJacksonAdapter.DefaultValue(1f, 1f));
+            uunpDefaults.put(name, new DefaultSliderValue(1f, 1f));
         }
 
-        SettingsJacksonAdapter.SettingsProfile standard = new SettingsJacksonAdapter.SettingsProfile(
-                standardDefaults, Collections.emptyMap(), List.of("Breasts", "BreastsSmall", "NippleDistance",
-                "NippleSize", "ButtCrack", "Butt", "ButtSmall", "Legs", "Ankles", "Arms",
+        Profile standard = new Profile(standardDefaults, Collections.emptyMap(), List.of("Breasts", "BreastsSmall",
+                "NippleDistance", "NippleSize", "ButtCrack", "Butt", "ButtSmall", "Legs", "Ankles", "Arms",
                 "ShoulderWidth"));
-        SettingsJacksonAdapter.SettingsProfile uunp = new SettingsJacksonAdapter.SettingsProfile(
-                uunpDefaults, Collections.emptyMap(), List.of("Breasts", "BreastsSmall", "NippleDistance",
-                "NippleSize", "Arms", "ShoulderWidth", "ButtCrack", "Butt", "ButtSmall", "Legs"));
-        return new SettingsJacksonAdapter.SettingsCandidate(standard, uunp, Collections.emptyList());
-    }
-
-    /**
-     * Constructs the entire replacement value before one volatile assignment makes the pair current.
-     */
-    private void publish(SettingsJacksonAdapter.SettingsCandidate candidate) {
-        liveSettings = LiveSettings.from(candidate);
+        Profile uunp = new Profile(uunpDefaults, Collections.emptyMap(), List.of("Breasts", "BreastsSmall",
+                "NippleDistance", "NippleSize", "Arms", "ShoulderWidth", "ButtCrack", "Butt", "ButtSmall", "Legs"));
+        return new Snapshot(standard, uunp);
     }
 
     /**
@@ -219,7 +212,7 @@ public final class Settings {
      * @return detached immutable Settings snapshot in canonical encounter order
      */
     public Snapshot snapshot() {
-        return liveSettings.snapshot();
+        return snapshot;
     }
 
     /**
@@ -229,21 +222,20 @@ public final class Settings {
      * @param replacement complete immutable replacement pair
      * @return success with non-blocking diagnostics, or a failure before the replacement pair was committed
      */
-    public synchronized PersistenceResult persist(Snapshot replacement) {
+    public synchronized Result persist(Snapshot replacement) {
         Objects.requireNonNull(replacement, "replacement");
-        SettingsJacksonAdapter.SettingsCandidate candidate = replacement.toCandidate();
         SettingsJacksonAdapter.SettingsPairBytes encoded;
         try {
-            encoded = SettingsJacksonAdapter.writePair(candidate);
+            encoded = SettingsJacksonAdapter.writePair(replacement);
         } catch (SettingsJacksonAdapter.SettingsFormatException exception) {
-            return PersistenceResult.failure(Failure.fromAdapter(exception));
+            return Result.failure(Failure.fromAdapter(exception));
         }
 
         DirectoryTransactionLock directoryLock;
         try {
             directoryLock = SettingsPairPublisher.tryAcquire(directory);
         } catch (IOException exception) {
-            return PersistenceResult.failure(Failure.fromIo("SETTINGS_LOCK_FAILED", directory, exception));
+            return Result.failure(Failure.fromIo("SETTINGS_LOCK_FAILED", directory, exception));
         }
         boolean recovered = false;
         Failure publicationFailure = null;
@@ -269,16 +261,16 @@ public final class Settings {
             }
         }
         if (publicationFailure != null)
-            return PersistenceResult.failure(publicationFailure);
+            return Result.failure(publicationFailure);
 
         // A committed disk pair must become live even if releasing its lock reports a later cleanup failure.
-        publish(candidate);
+        snapshot = replacement;
         List<Diagnostic> diagnostics = new ArrayList<>();
         if (recovered)
             diagnostics.add(Diagnostic.recovered(directory));
         if (closeFailure != null)
             diagnostics.add(Diagnostic.lockReleaseFailed(directory));
-        return PersistenceResult.success(diagnostics);
+        return Result.success(diagnostics);
     }
 
     /** Narrow lock-release fault seam for deterministic committed-write tests. */
@@ -286,169 +278,6 @@ public final class Settings {
     interface LockClose {
         /** Releases one already-acquired Settings directory lock. */
         void close(DirectoryTransactionLock lock) throws IOException;
-    }
-
-    /**
-     * Resolves a Standard multiplier.
-     *
-     * @param sliderName exact dynamic Slider key
-     * @return configured multiplier, or {@code 1f} when absent
-     */
-    public float getMultiplier(String sliderName) {
-        return liveSettings.standardMultipliers.getOrDefault(sliderName, Float.valueOf(1f));
-    }
-
-    /**
-     * Resolves a UUNP multiplier.
-     *
-     * @param sliderName exact dynamic Slider key
-     * @return configured multiplier, or {@code 1f} when absent
-     */
-    public float getMultiplierUUNP(String sliderName) {
-        return liveSettings.uunpMultipliers.getOrDefault(sliderName, Float.valueOf(1f));
-    }
-
-    /**
-     * @return immutable Standard defaults in source encounter order
-     */
-    public Map<String, DefaultSliderValue> getDefaultsMap() {
-        return liveSettings.standardDefaults;
-    }
-
-    /**
-     * @return immutable UUNP defaults in source encounter order
-     */
-    public Map<String, DefaultSliderValue> getDefaultsMapUUNP() {
-        return liveSettings.uunpDefaults;
-    }
-
-    /**
-     * Resolves a Standard small endpoint as the legacy integer percentage.
-     *
-     * @param name exact dynamic Slider key
-     * @return truncated percentage, or zero when absent
-     */
-    public int getDefaultValueSmall(String name) {
-        return percentage(liveSettings.standardDefaults.get(name), true);
-    }
-
-    /**
-     * Resolves a UUNP small endpoint as the legacy integer percentage.
-     *
-     * @param name exact dynamic Slider key
-     * @return truncated percentage, or zero when absent
-     */
-    public int getDefaultValueSmallUUNP(String name) {
-        return percentage(liveSettings.uunpDefaults.get(name), true);
-    }
-
-    /**
-     * Resolves a Standard big endpoint as the legacy integer percentage.
-     *
-     * @param name exact dynamic Slider key
-     * @return truncated percentage, or zero when absent
-     */
-    public int getDefaultValueBig(String name) {
-        return percentage(liveSettings.standardDefaults.get(name), false);
-    }
-
-    /**
-     * Resolves a UUNP big endpoint as the legacy integer percentage.
-     *
-     * @param name exact dynamic Slider key
-     * @return truncated percentage, or zero when absent
-     */
-    public int getDefaultValueBigUUNP(String name) {
-        return percentage(liveSettings.uunpDefaults.get(name), false);
-    }
-
-    /**
-     * Converts one optional endpoint to the legacy truncated percentage.
-     */
-    private static int percentage(DefaultSliderValue value, boolean small) {
-        if (value == null)
-            return 0;
-        return (int) ((small ? value.getValueSmall() : value.getValueBig()) * 100);
-    }
-
-    /**
-     * Tests Standard inversion identity without changing its accepted case-insensitive meaning.
-     *
-     * @param sliderName Slider name to classify
-     * @return true when the configured Standard inversion list contains the name
-     */
-    public boolean isInverted(String sliderName) {
-        return containsIgnoreCase(liveSettings.standardInverted, sliderName);
-    }
-
-    /**
-     * Tests UUNP inversion identity without changing its accepted case-insensitive meaning.
-     *
-     * @param sliderName Slider name to classify
-     * @return true when the configured UUNP inversion list contains the name
-     */
-    public boolean isInvertedUUNP(String sliderName) {
-        return containsIgnoreCase(liveSettings.uunpInverted, sliderName);
-    }
-
-    /**
-     * Performs the legacy case-insensitive inversion lookup over an immutable encounter-ordered list.
-     */
-    private static boolean containsIgnoreCase(List<String> values, String expected) {
-        for (String value : values) {
-            if (value.equalsIgnoreCase(expected))
-                return true;
-        }
-        return false;
-    }
-
-    /**
-     * One immutable application-facing value containing both Settings profiles.
-     */
-    private record LiveSettings(Map<String, DefaultSliderValue> standardDefaults,
-                                Map<String, Float> standardMultipliers, List<String> standardInverted,
-                                Map<String, DefaultSliderValue> uunpDefaults, Map<String, Float> uunpMultipliers,
-                                List<String> uunpInverted) {
-        /** Creates an immutable, defensively owned live value. */
-        private LiveSettings {
-            standardDefaults = Collections.unmodifiableMap(new LinkedHashMap<>(standardDefaults));
-            standardMultipliers = Collections.unmodifiableMap(new LinkedHashMap<>(standardMultipliers));
-            standardInverted = List.copyOf(standardInverted);
-            uunpDefaults = Collections.unmodifiableMap(new LinkedHashMap<>(uunpDefaults));
-            uunpMultipliers = Collections.unmodifiableMap(new LinkedHashMap<>(uunpMultipliers));
-            uunpInverted = List.copyOf(uunpInverted);
-        }
-
-        /** Converts the detached adapter candidate without retaining any adapter-owned mutable input. */
-        private static LiveSettings from (SettingsJacksonAdapter.SettingsCandidate candidate){
-            return new LiveSettings(convertDefaults(candidate.standard().defaults()),
-                    candidate.standard().multipliers(), candidate.standard().inverted(),
-                    convertDefaults(candidate.uunp().defaults()), candidate.uunp().multipliers(),
-                    candidate.uunp().inverted());
-        }
-
-        /** Returns a detached public snapshot without exposing the live value's collection identities. */
-        private Snapshot snapshot() {
-            return new Snapshot(new Profile(standardDefaults, standardMultipliers, standardInverted),
-                    new Profile(uunpDefaults, uunpMultipliers, uunpInverted));
-        }
-
-        /** Creates the empty value a store holds before its first reload. */
-        private static LiveSettings empty () {
-            return new LiveSettings(Collections.emptyMap(), Collections.emptyMap(), Collections.emptyList(),
-                    Collections.emptyMap(), Collections.emptyMap(), Collections.emptyList());
-        }
-
-        /** Converts adapter endpoint records into the application-facing immutable endpoint values. */
-        private static Map<String, DefaultSliderValue> convertDefaults (
-                Map < String, SettingsJacksonAdapter.DefaultValue > source){
-            Map<String, DefaultSliderValue> converted = new LinkedHashMap<>();
-            for (Map.Entry<String, SettingsJacksonAdapter.DefaultValue> entry : source.entrySet()) {
-                converted.put(entry.getKey(), new DefaultSliderValue(entry.getValue().valueSmall(),
-                        entry.getValue().valueBig()));
-            }
-            return converted;
-        }
     }
 
     /**
@@ -463,18 +292,11 @@ public final class Settings {
         /**
          * Creates one immutable warning translated at the Settings package boundary.
          */
-        private Diagnostic(String code, String source, String path, String message) {
+        Diagnostic(String code, String source, String path, String message) {
             this.code = code;
             this.source = source;
             this.path = path;
             this.message = message;
-        }
-
-        /**
-         * Converts an internal adapter warning without exposing Jackson or adapter types.
-         */
-        private static Diagnostic fromAdapter(SettingsJacksonAdapter.SettingsDiagnostic diagnostic) {
-            return new Diagnostic(diagnostic.code(), diagnostic.source(), diagnostic.path(), diagnostic.message());
         }
 
         /**
@@ -612,16 +434,16 @@ public final class Settings {
     }
 
     /**
-     * Result of attempting to publish one Settings pair into the live lookup state.
+     * Result of one paired Settings reload or persistence operation.
      */
-    public static final class InitializationResult {
+    public static final class Result {
         private final List<Diagnostic> diagnostics;
         private final Failure failure;
 
         /**
          * Creates one immutable success or failure result.
          */
-        private InitializationResult(List<Diagnostic> diagnostics, Failure failure) {
+        private Result(List<Diagnostic> diagnostics, Failure failure) {
             this.diagnostics = List.copyOf(diagnostics);
             this.failure = failure;
         }
@@ -629,33 +451,33 @@ public final class Settings {
         /**
          * Returns one successful result carrying ordered non-blocking warnings.
          */
-        private static InitializationResult success(List<Diagnostic> diagnostics) {
-            return new InitializationResult(diagnostics, null);
+        private static Result success(List<Diagnostic> diagnostics) {
+            return new Result(diagnostics, null);
         }
 
         /**
          * Returns one rejected result carrying the stable blocking diagnostic.
          */
-        private static InitializationResult failure(Failure failure) {
-            return new InitializationResult(Collections.emptyList(), Objects.requireNonNull(failure, "failure"));
+        private static Result failure(Failure failure) {
+            return new Result(Collections.emptyList(), Objects.requireNonNull(failure, "failure"));
         }
 
         /**
-         * @return true only when both validated profiles became live
+         * @return true only when both validated Settings Profiles became current
          */
         public boolean isSuccessful() {
             return failure == null;
         }
 
         /**
-         * @return ordered forward-compatibility and recovery warnings from the published pair
+         * @return ordered forward-compatibility, recovery, and lock-release warnings
          */
         public List<Diagnostic> getDiagnostics() {
             return diagnostics;
         }
 
         /**
-         * @return the blocking diagnostic when publication was rejected
+         * @return the blocking diagnostic when the operation was rejected and the prior pair was retained
          */
         public Optional<Failure> getFailure() {
             return Optional.ofNullable(failure);
@@ -663,46 +485,7 @@ public final class Settings {
     }
 
     /**
-     * Result of one Workbench-authored paired Settings persistence attempt.
-     */
-    public static final class PersistenceResult {
-        private final List<Diagnostic> diagnostics;
-        private final Failure failure;
-
-        /** Creates one immutable persistence success or failure. */
-        private PersistenceResult(List<Diagnostic> diagnostics, Failure failure) {
-            this.diagnostics = List.copyOf(diagnostics);
-            this.failure = failure;
-        }
-
-        /** Returns one successful result carrying ordered non-blocking warnings. */
-        private static PersistenceResult success(List<Diagnostic> diagnostics) {
-            return new PersistenceResult(diagnostics, null);
-        }
-
-        /** Returns one rejected result carrying the stable blocking diagnostic. */
-        private static PersistenceResult failure(Failure failure) {
-            return new PersistenceResult(Collections.emptyList(), Objects.requireNonNull(failure, "failure"));
-        }
-
-        /** @return true only when both replacement profiles became durable and live */
-        public boolean isSuccessful() {
-            return failure == null;
-        }
-
-        /** @return ordered recovery and lock-release warnings */
-        public List<Diagnostic> getDiagnostics() {
-            return diagnostics;
-        }
-
-        /** @return the blocking persistence diagnostic when the prior live pair was retained */
-        public Optional<Failure> getFailure() {
-            return Optional.ofNullable(failure);
-        }
-    }
-
-    /**
-     * Immutable application-facing Standard or UUNP Settings profile.
+     * Immutable application-facing Standard or UUNP Settings Profile.
      *
      * @param defaults    Slider endpoint defaults in canonical encounter order
      * @param multipliers output multipliers in canonical encounter order
@@ -710,34 +493,102 @@ public final class Settings {
      */
     public record Profile(Map<String, DefaultSliderValue> defaults, Map<String, Float> multipliers,
                           List<String> inverted) {
-        /** Defensively owns every profile collection and rejects null or non-finite values. */
+        private static final Profile EMPTY = new Profile(Map.of(), Map.of(), List.of());
+
+        /**
+         * Defensively owns every Settings Profile collection, rejects null or non-finite values, and canonically
+         * deduplicates {@code inverted} by first case-insensitive encounter.
+         */
         public Profile {
             defaults = immutableDefaults(defaults);
             multipliers = immutableMultipliers(multipliers);
-            inverted = List.copyOf(Objects.requireNonNull(inverted, "inverted"));
-            for (String name : inverted)
-                Objects.requireNonNull(name, "inverted name");
+            inverted = canonicalInverted(inverted);
         }
 
-        /** Converts the public value into the repository-owned codec boundary. */
-        private SettingsJacksonAdapter.SettingsProfile toAdapter() {
-            Map<String, SettingsJacksonAdapter.DefaultValue> convertedDefaults = new LinkedHashMap<>();
-            for (Map.Entry<String, DefaultSliderValue> entry : defaults.entrySet()) {
-                convertedDefaults.put(entry.getKey(), new SettingsJacksonAdapter.DefaultValue(
-                        entry.getValue().getValueSmall(), entry.getValue().getValueBig()));
+        /**
+         * @return shared empty Settings Profile with no defaults, multipliers, or inverted entries
+         */
+        public static Profile empty() {
+            return EMPTY;
+        }
+
+        /**
+         * Reports whether a Slider entry name exceeds the Settings UTF-8 text token limit.
+         *
+         * <p>Exposed as a predicate for callers such as editor validation rather than rejected in {@link Profile}'s
+         * constructor so {@code SettingsJacksonAdapter.writePair} remains the persistence boundary that enforces
+         * per-name {@code SETTINGS_RESOURCE_LIMIT} failures with exact member paths.
+         *
+         * @param name Slider entry name to test
+         * @return true when the name exceeds the Settings UTF-8 text token limit
+         * @throws NullPointerException when {@code name} is null
+         */
+        public static boolean exceedsNameLimit(String name) {
+            return SettingsJacksonAdapter.exceedsTextLimit(Objects.requireNonNull(name, "name"));
+        }
+
+        /**
+         * Resolves a Slider multiplier in this Settings Profile.
+         *
+         * @param sliderName exact dynamic Slider key
+         * @return configured multiplier, or {@code 1f} when absent
+         * @throws NullPointerException when {@code sliderName} is null
+         */
+        public float multiplier(String sliderName) {
+            Objects.requireNonNull(sliderName, "sliderName");
+            Float value = multipliers.get(sliderName);
+            return value == null ? 1f : value.floatValue();
+        }
+
+        /**
+         * Tests inversion identity without changing its accepted case-insensitive meaning.
+         *
+         * @param sliderName Slider name to classify
+         * @return true when this Settings Profile's inversion list contains the name ignoring case
+         * @throws NullPointerException when {@code sliderName} is null
+         */
+        public boolean isInverted(String sliderName) {
+            Objects.requireNonNull(sliderName, "sliderName");
+            for (String value : inverted) {
+                if (value.equalsIgnoreCase(sliderName))
+                    return true;
             }
-            return new SettingsJacksonAdapter.SettingsProfile(convertedDefaults, multipliers, inverted);
+            return false;
         }
 
-        /** Copies endpoint values while preserving encounter order and validating writer invariants. */
+        /**
+         * Resolves a small endpoint default as the legacy truncated integer percentage.
+         *
+         * @param sliderName exact dynamic Slider key
+         * @return truncated percentage, or zero when absent
+         * @throws NullPointerException when {@code sliderName} is null
+         */
+        public int defaultSmallPercentage(String sliderName) {
+            Objects.requireNonNull(sliderName, "sliderName");
+            DefaultSliderValue value = defaults.get(sliderName);
+            return value == null ? 0 : value.smallPercentage();
+        }
+
+        /**
+         * Resolves a big endpoint default as the legacy truncated integer percentage.
+         *
+         * @param sliderName exact dynamic Slider key
+         * @return truncated percentage, or zero when absent
+         * @throws NullPointerException when {@code sliderName} is null
+         */
+        public int defaultBigPercentage(String sliderName) {
+            Objects.requireNonNull(sliderName, "sliderName");
+            DefaultSliderValue value = defaults.get(sliderName);
+            return value == null ? 0 : value.bigPercentage();
+        }
+
+        /** Copies endpoint values while preserving encounter order; finiteness is enforced by DefaultSliderValue. */
         private static Map<String, DefaultSliderValue> immutableDefaults(Map<String, DefaultSliderValue> source) {
             Objects.requireNonNull(source, "defaults");
             Map<String, DefaultSliderValue> copy = new LinkedHashMap<>();
             for (Map.Entry<String, DefaultSliderValue> entry : source.entrySet()) {
                 String name = Objects.requireNonNull(entry.getKey(), "default name");
                 DefaultSliderValue value = Objects.requireNonNull(entry.getValue(), "default value");
-                if (!Float.isFinite(value.getValueSmall()) || !Float.isFinite(value.getValueBig()))
-                    throw new IllegalArgumentException("Settings default values must be finite");
                 copy.put(name, value);
             }
             return Collections.unmodifiableMap(copy);
@@ -756,71 +607,79 @@ public final class Settings {
             }
             return Collections.unmodifiableMap(copy);
         }
+
+        /** Canonically deduplicates inverted Slider names by first case-insensitive encounter using Locale.ROOT. */
+        private static List<String> canonicalInverted(List<String> source) {
+            Objects.requireNonNull(source, "inverted");
+            Set<String> identities = new LinkedHashSet<>();
+            List<String> deduplicated = new ArrayList<>();
+            for (String name : source) {
+                Objects.requireNonNull(name, "inverted name");
+                if (identities.add(name.toLowerCase(Locale.ROOT)))
+                    deduplicated.add(name);
+            }
+            return List.copyOf(deduplicated);
+        }
     }
 
     /**
      * Complete immutable Settings persistence and output-consumption unit.
      *
-     * @param standard Standard BodySlide profile
-     * @param uunp     UUNP BodySlide profile
+     * @param standard Standard Settings Profile
+     * @param uunp     UUNP Settings Profile
      */
     public record Snapshot(Profile standard, Profile uunp) {
-        /** Requires both profile values. */
+        private static final Snapshot EMPTY = new Snapshot(Profile.empty(), Profile.empty());
+
+        /** Requires both Settings Profile values. */
         public Snapshot {
             Objects.requireNonNull(standard, "standard");
             Objects.requireNonNull(uunp, "uunp");
         }
 
-        /** Converts the public pair into one atomic repository-owned candidate. */
-        private SettingsJacksonAdapter.SettingsCandidate toCandidate() {
-            return new SettingsJacksonAdapter.SettingsCandidate(standard.toAdapter(), uunp.toAdapter(), List.of());
+        /**
+         * @return shared empty Settings pair containing empty Standard and UUNP Settings Profiles
+         */
+        public static Snapshot empty() {
+            return EMPTY;
+        }
+
+        /**
+         * Selects either the UUNP or Standard Settings Profile from this pair.
+         *
+         * @param uunp true to select the UUNP Settings Profile, false for Standard
+         * @return the selected Settings Profile
+         */
+        public Profile profile(boolean uunp) {
+            return uunp ? this.uunp : this.standard;
         }
     }
 
     /**
      * Immutable Slider endpoint defaults exposed to Project value construction.
+     *
+     * @param valueSmall finite small endpoint expressed as a float fraction
+     * @param valueBig   finite big endpoint expressed as a float fraction
      */
-    public static final class DefaultSliderValue {
-        private final float valueSmall;
-        private final float valueBig;
-
-        /**
-         * Creates one endpoint pair.
-         *
-         * @param valueSmall small endpoint expressed as a float fraction
-         * @param valueBig   big endpoint expressed as a float fraction
-         */
-        public DefaultSliderValue(float valueSmall, float valueBig) {
-            this.valueSmall = valueSmall;
-            this.valueBig = valueBig;
+    public record DefaultSliderValue(float valueSmall, float valueBig) {
+        /** Rejects non-finite endpoint values. */
+        public DefaultSliderValue {
+            if (!Float.isFinite(valueSmall) || !Float.isFinite(valueBig))
+                throw new IllegalArgumentException("Settings default values must be finite");
         }
 
         /**
-         * @return small endpoint float fraction
+         * @return small endpoint truncated to the legacy integer percentage
          */
-        public float getValueSmall() {
-            return valueSmall;
+        public int smallPercentage() {
+            return (int) (valueSmall * 100);
         }
 
         /**
-         * @return big endpoint float fraction
+         * @return big endpoint truncated to the legacy integer percentage
          */
-        public float getValueBig() {
-            return valueBig;
-        }
-
-        /** Compares endpoint values by their exact finite float representation. */
-        @Override
-        public boolean equals(Object other) {
-            return other instanceof DefaultSliderValue value
-                    && Float.floatToIntBits(valueSmall) == Float.floatToIntBits(value.valueSmall)
-                    && Float.floatToIntBits(valueBig) == Float.floatToIntBits(value.valueBig);
-        }
-
-        /** @return hash of the exact endpoint float representations */
-        @Override
-        public int hashCode() {
-            return Objects.hash(Float.floatToIntBits(valueSmall), Float.floatToIntBits(valueBig));
+        public int bigPercentage() {
+            return (int) (valueBig * 100);
         }
     }
 }

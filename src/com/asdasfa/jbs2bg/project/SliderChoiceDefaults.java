@@ -13,7 +13,7 @@ import com.asdasfa.jbs2bg.data.Settings;
 import com.asdasfa.jbs2bg.data.Settings.DefaultSliderValue;
 
 /**
- * Applies the configured Slider settings to slider choices for one body mode:
+ * Applies the configured Slider settings to slider choices for one Settings Profile:
  * resolves effective values for absent stored endpoints and synthesizes the
  * configured defaults a Slider Preset does not explicitly represent.
  *
@@ -47,15 +47,14 @@ final class SliderChoiceDefaults {
      *
      * @param name     exact slider identity used by Settings
      * @param stored   persisted endpoint, or null to use Settings
-     * @param uunp     whether the UUNP profile applies
+     * @param uunp     whether the UUNP Settings Profile applies
      * @param settings complete immutable Settings generation
      * @return stored or pinned configured percentage, otherwise zero
      */
     static int effectiveSmall(String name, Integer stored, boolean uunp, Settings.Snapshot settings) {
         if (stored != null)
             return stored.intValue();
-        DefaultSliderValue configured = defaults(uunp, settings).get(name);
-        return configured == null ? 0 : (int) (configured.getValueSmall() * 100);
+        return Objects.requireNonNull(settings, "settings").profile(uunp).defaultSmallPercentage(name);
     }
 
     /**
@@ -63,67 +62,54 @@ final class SliderChoiceDefaults {
      *
      * @param name     exact slider identity used by Settings
      * @param stored   persisted endpoint, or null to use Settings
-     * @param uunp     whether the UUNP profile applies
+     * @param uunp     whether the UUNP Settings Profile applies
      * @param settings complete immutable Settings generation
      * @return stored or pinned configured percentage, otherwise zero
      */
     static int effectiveBig(String name, Integer stored, boolean uunp, Settings.Snapshot settings) {
         if (stored != null)
             return stored.intValue();
-        DefaultSliderValue configured = defaults(uunp, settings).get(name);
-        return configured == null ? 0 : (int) (configured.getValueBig() * 100);
-    }
-
-    /**
-     * Selects the requested mode's immutable defaults from one complete Settings generation.
-     *
-     * @param uunp     whether the UUNP profile applies
-     * @param settings complete immutable Settings generation
-     * @return immutable defaults in pinned encounter order
-     */
-    private static Map<String, DefaultSliderValue> defaults(boolean uunp, Settings.Snapshot settings) {
-        Settings.Snapshot pinned = Objects.requireNonNull(settings, "settings");
-        return (uunp ? pinned.uunp() : pinned.standard()).defaults();
+        return Objects.requireNonNull(settings, "settings").profile(uunp).defaultBigPercentage(name);
     }
 
     /**
      * Synthesizes an enabled, all-default choice for every configured default of the
-     * requested mode whose name is not already represented, exclusively from one
-     * caller-pinned Settings generation.
+     * requested Settings Profile whose name is not already represented, exclusively
+     * from one caller-pinned Settings generation.
      *
      * @param representedNames slider names already present, compared without regard to case
-     * @param uunp             whether the UUNP profile applies
+     * @param uunp             whether the UUNP Settings Profile applies
      * @param settings         complete immutable Settings generation for this rebuild
      * @return synthesized choices in pinned Settings encounter order
      */
     static List<SliderChoiceSnapshot> synthesizeMissing(Set<String> representedNames, boolean uunp,
                                                         Settings.Snapshot settings) {
-        Map<String, DefaultSliderValue> configuredDefaults = defaults(uunp, settings);
+        Settings.Profile profile = Objects.requireNonNull(settings, "settings").profile(uunp);
         List<SliderChoiceSnapshot> synthesized = new ArrayList<>();
         Set<String> completedNames = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         completedNames.addAll(representedNames);
-        for (Map.Entry<String, DefaultSliderValue> entry : configuredDefaults.entrySet()) {
+        for (Map.Entry<String, DefaultSliderValue> entry : profile.defaults().entrySet()) {
             // Settings intentionally accepts case-distinct keys, while a Slider
             // Preset has one logical choice identity regardless of display casing.
             if (completedNames.add(entry.getKey()))
                 synthesized.add(new SliderChoiceSnapshot(entry.getKey(), true, null, null,
-                        (int) (entry.getValue().getValueSmall() * 100),
-                        (int) (entry.getValue().getValueBig() * 100), 100, 100, true));
+                        entry.getValue().smallPercentage(),
+                        entry.getValue().bigPercentage(), 100, 100, true));
         }
         return synthesized;
     }
 
     /**
-     * Rebuilds a complete choice list for the requested mode, matching the legacy
-     * UUNP toggle: every previously synthesized default is discarded (including any
-     * enabled or percentage edits made to it), explicit choices are retained with
-     * their effective values re-resolved for absent stored endpoints, and the
-     * requested mode's missing defaults are synthesized afresh.
+     * Rebuilds a complete choice list for the requested Settings Profile, matching
+     * the legacy UUNP toggle: every previously synthesized default is discarded
+     * (including any enabled or percentage edits made to it), explicit choices are
+     * retained with their effective values re-resolved for absent stored endpoints,
+     * and the requested Settings Profile's missing defaults are synthesized afresh.
      *
      * <p>Exactly one immutable Settings generation supplies both membership and endpoints.
      *
      * @param choices  current complete choices of the Slider Preset
-     * @param uunp     whether the UUNP defaults apply to the rebuilt list
+     * @param uunp     whether the UUNP Settings Profile applies to the rebuilt list
      * @param settings complete immutable Settings generation for this rebuild
      * @return complete choices in canonical case-insensitive order
      */
@@ -145,16 +131,17 @@ final class SliderChoiceDefaults {
 
     /**
      * Returns a copy of one choice whose effective endpoints are derived from its
-     * stored endpoints and the requested mode, discarding whatever effective values
-     * the caller supplied. Only stored endpoints are persisted and the Project file
-     * loader re-derives effective values from them, so any other effective values
-     * would silently change generated output across a save/reopen cycle.
+     * stored endpoints and the requested Settings Profile, discarding whatever
+     * effective values the caller supplied. Only stored endpoints are persisted and
+     * the Project file loader re-derives effective values from them, so any other
+     * effective values would silently change generated output across a save/reopen
+     * cycle.
      *
      * @param choice   caller-supplied choice whose stored endpoints remain authoritative
-     * @param uunp     whether the UUNP defaults apply
+     * @param uunp     whether the UUNP Settings Profile applies
      * @param settings complete immutable Settings generation for endpoint fallback
-     * @return an immutable copy with mode-consistent effective values and every
-     * other value preserved
+     * @return an immutable copy with Settings Profile-consistent effective values
+     * and every other value preserved
      */
     static SliderChoiceSnapshot resolveEffective(SliderChoiceSnapshot choice, boolean uunp,
                                                  Settings.Snapshot settings) {
@@ -220,9 +207,9 @@ final class SliderChoiceDefaults {
      * to every choice, preserving list order.
      *
      * @param choices  caller-supplied choices
-     * @param uunp     whether the UUNP defaults apply
+     * @param uunp     whether the UUNP Settings Profile applies
      * @param settings complete immutable Settings generation pinned for the whole list
-     * @return a new list of mode-consistent copies in the same order
+     * @return a new list of Settings Profile-consistent copies in the same order
      */
     static List<SliderChoiceSnapshot> resolveEffective(List<SliderChoiceSnapshot> choices, boolean uunp,
                                                        Settings.Snapshot settings) {

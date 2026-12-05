@@ -29,7 +29,7 @@ final class SettingsPairPublisherTest {
     /** Creates canonical replacement bytes from the permanent paired Settings fixtures. */
     private static SettingsJacksonAdapter.SettingsPairBytes replacementPair() {
         return SettingsJacksonAdapter.writePair(SettingsJacksonAdapter.readPair(
-                FIXTURE_ROOT.resolve("standard.json"), FIXTURE_ROOT.resolve("uunp.json")));
+                FIXTURE_ROOT.resolve("standard.json"), FIXTURE_ROOT.resolve("uunp.json")).snapshot());
     }
 
     /** Requires the Settings staging namespace to contain no remaining transaction directories. */

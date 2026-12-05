@@ -1015,7 +1015,7 @@ class WorkbenchControllerTest {
      */
     @Test
     void settingsAreaEditsAndPersistsBothProfilesThroughTheWorkbench() throws Exception {
-        Settings.InitializationResult initialized = fixture().startup();
+        Settings.Result initialized = fixture().startup();
         assertTrue(initialized.isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
@@ -1071,16 +1071,16 @@ class WorkbenchControllerTest {
             apply.fire();
 
             assertTrue(jobs.frame().active());
-            assertEquals(1f, fixture().settings().getMultiplier("Waist"));
-            assertEquals(1f, fixture().settings().getMultiplierUUNP("Arms"));
+            assertEquals(1f, fixture().settings().snapshot().standard().multiplier("Waist"));
+            assertEquals(1f, fixture().settings().snapshot().uunp().multiplier("Arms"));
             assertEquals("3.0", multiplier.getText());
             assertTrue(((ListView<?>) loader.getNamespace().get("activityList")).getItems().isEmpty());
         });
 
         Thread settingsWorker = worker.runNextAsync();
         settingsWorker.join();
-        assertEquals(2f, fixture().settings().getMultiplier("Waist"));
-        assertEquals(3f, fixture().settings().getMultiplierUUNP("Arms"));
+        assertEquals(2f, fixture().settings().snapshot().standard().multiplier("Waist"));
+        assertEquals(3f, fixture().settings().snapshot().uunp().multiplier("Arms"));
 
         FxTestToolkit.runOnFxThread(() -> {
             publication.runNext();
@@ -1100,8 +1100,8 @@ class WorkbenchControllerTest {
         });
 
         assertTrue(fixture().settings().reload().isSuccessful());
-        assertEquals(2f, fixture().settings().getMultiplier("Waist"));
-        assertEquals(3f, fixture().settings().getMultiplierUUNP("Arms"));
+        assertEquals(2f, fixture().settings().snapshot().standard().multiplier("Waist"));
+        assertEquals(3f, fixture().settings().snapshot().uunp().multiplier("Arms"));
     }
 
     /**
@@ -1572,7 +1572,7 @@ class WorkbenchControllerTest {
     /** Reload returns immediately on JavaFX and applies the recovered pair only after worker and publication lanes. */
     @Test
     void settingsReloadRunsOnTheApplicationWorkerBeforePublishingItsFrame() throws Exception {
-        Settings.InitializationResult initialized = fixture().startup();
+        Settings.Result initialized = fixture().startup();
         assertTrue(initialized.isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
@@ -1609,12 +1609,12 @@ class WorkbenchControllerTest {
             ((Button) LoadedWorkbench.node(loaderReference.get(), "reloadSettingsButton")).fire();
 
             assertTrue(jobs.frame().active());
-            assertEquals(1f, fixture().settings().getMultiplier("Waist"));
+            assertEquals(1f, fixture().settings().snapshot().standard().multiplier("Waist"));
         });
 
         Thread settingsWorker = worker.runNextAsync();
         settingsWorker.join();
-        assertEquals(4f, fixture().settings().getMultiplier("Waist"));
+        assertEquals(4f, fixture().settings().snapshot().standard().multiplier("Waist"));
 
         FxTestToolkit.runOnFxThread(() -> {
             publication.runNext();
@@ -1638,7 +1638,7 @@ class WorkbenchControllerTest {
     /** A shutdown request racing Save completion cancels the chained Reload without a callback failure. */
     @Test
     void shutdownRaceCancelsChainedSettingsReloadWithoutCallbackFailure() throws Exception {
-        Settings.InitializationResult initialized = fixture().startup();
+        Settings.Result initialized = fixture().startup();
         assertTrue(initialized.isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
@@ -1706,7 +1706,7 @@ class WorkbenchControllerTest {
      */
     @Test
     void bodySlideImportLauncherUsesTheCentralJobWithoutStealingFocus() throws Exception {
-        Settings.InitializationResult initialized = fixture().startup();
+        Settings.Result initialized = fixture().startup();
         Path source = temporaryDirectory.resolve("workbench-import.xml").toAbsolutePath().normalize();
         Files.writeString(source, "<SliderPresets><Preset name=\"Workbench Import\"/></SliderPresets>");
         ManualExecutor worker = new ManualExecutor();
@@ -1759,7 +1759,7 @@ class WorkbenchControllerTest {
     void invalidStartupSettingsAreVisibleAndBlockBodySlideImport() throws Exception {
         assertTrue(fixture().startup().isSuccessful());
         Files.writeString(temporaryDirectory.resolve("settings.json"), "{\"Defaults\":");
-        Settings.InitializationResult rejected = fixture().settings().reload();
+        Settings.Result rejected = fixture().settings().reload();
         assertFalse(rejected.isSuccessful());
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture().newSession());
 
@@ -1798,7 +1798,7 @@ class WorkbenchControllerTest {
         WorkbenchTestEnvironment environment = fixture();
         if (!liveSettings) {
             Files.writeString(temporaryDirectory.resolve("settings.json"), "{\"Defaults\":");
-            Settings.InitializationResult rejected = fixture().settings().reload();
+            Settings.Result rejected = fixture().settings().reload();
             assertFalse(rejected.isSuccessful());
             environment = fixture().withStartup(rejected);
         }
@@ -2083,7 +2083,7 @@ class WorkbenchControllerTest {
     /** Window close and File Exit confirm dirty Settings before allowing the ordinary clean-Project close. */
     @Test
     void dirtySettingsCloseCanBeCancelledBeforeDiscardClosesTheWindow() throws Exception {
-        Settings.InitializationResult initialized = fixture().startup();
+        Settings.Result initialized = fixture().startup();
         assertTrue(initialized.isSuccessful());
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture().newSession());
         RecordingPlatform platform = new RecordingPlatform();
@@ -2127,7 +2127,7 @@ class WorkbenchControllerTest {
     /** Saving dirty Settings on close completes asynchronously before the dirty Project receives its own decision. */
     @Test
     void dirtySettingsSaveCompletesBeforeDirtyProjectCloseConfirmation() throws Exception {
-        Settings.InitializationResult initialized = fixture().startup();
+        Settings.Result initialized = fixture().startup();
         assertTrue(initialized.isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
@@ -2179,7 +2179,7 @@ class WorkbenchControllerTest {
             publication.runNext();
             publication.runNext();
 
-            assertEquals(2f, fixture().settings().getMultiplier("Waist"));
+            assertEquals(2f, fixture().settings().snapshot().standard().multiplier("Waist"));
             assertTrue(flow.frame().closed());
             assertEquals(1, platform.closeCount);
             stageReference.get().close();
@@ -2189,7 +2189,7 @@ class WorkbenchControllerTest {
     /** A failed close-save Retry recaptures its token, restores semantic focus, and closes only after retry success. */
     @Test
     void failedDirtySettingsCloseSaveRetryPreservesTheCloseIntentAndFocus() throws Exception {
-        Settings.InitializationResult initialized = fixture().startup();
+        Settings.Result initialized = fixture().startup();
         assertTrue(initialized.isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
@@ -2258,7 +2258,7 @@ class WorkbenchControllerTest {
             publication.runNext();
             publication.runNext();
 
-            assertEquals(2f, fixture().settings().getMultiplier("Waist"));
+            assertEquals(2f, fixture().settings().snapshot().standard().multiplier("Waist"));
             assertTrue(flow.frame().closed());
             assertEquals(1, platform.closeCount);
             stageReference.get().close();
@@ -2268,7 +2268,7 @@ class WorkbenchControllerTest {
     /** A failed Save retry becomes ordinarily unavailable after the draft returns clean, without callback failure. */
     @Test
     void cleanSettingsDraftMakesFailedSaveRetryUnavailableWithoutTechnicalFailure() throws Exception {
-        Settings.InitializationResult initialized = fixture().startup();
+        Settings.Result initialized = fixture().startup();
         assertTrue(initialized.isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
@@ -2672,7 +2672,7 @@ class WorkbenchControllerTest {
     /** A Templates edit remains available during Generate and makes its captured completion stale and invisible. */
     @Test
     void projectEditDuringGenerateProducesStaleActivityWithoutRevealingOutput() throws Exception {
-        Settings.InitializationResult initialized = fixture().startup();
+        Settings.Result initialized = fixture().startup();
         assertTrue(initialized.isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = new JobCoordinator(worker, Runnable::run,
@@ -2722,7 +2722,7 @@ class WorkbenchControllerTest {
     /** Cancel honours a queued Generate before work starts and never reveals or populates Output. */
     @Test
     void cancelledGeneratePublishesActivityWithoutOutput() throws Exception {
-        Settings.InitializationResult initialized = fixture().startup();
+        Settings.Result initialized = fixture().startup();
         assertTrue(initialized.isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = new JobCoordinator(worker, Runnable::run,
@@ -2895,7 +2895,7 @@ class WorkbenchControllerTest {
     /** Theme selection updates the live appearance before its profile write runs on the application worker. */
     @Test
     void themePersistenceRunsAfterVisualSelectionOnTheWorker() throws Exception {
-        Settings.InitializationResult initialized = fixture().startup();
+        Settings.Result initialized = fixture().startup();
         assertTrue(initialized.isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();

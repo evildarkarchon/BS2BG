@@ -182,7 +182,7 @@ public final class SettingsJobRunner {
         String failureSummary;
         switch (effect) {
             case SettingsFeature.SaveEffect save -> {
-                Settings.PersistenceResult result = settings.persist(save.replacement());
+                Settings.Result result = settings.persist(save.replacement());
                 completion = new SettingsFeature.SaveCompletion(save.token(), result);
                 successful = result.isSuccessful();
                 diagnostics = settingsDiagnostics(result);
@@ -190,7 +190,7 @@ public final class SettingsJobRunner {
                 failureSummary = "Settings could not be saved.";
             }
             case SettingsFeature.ReloadEffect reload -> {
-                Settings.InitializationResult result = settings.reload(() -> context.beginCommit(commitPhase));
+                Settings.Result result = settings.reload(() -> context.beginCommit(commitPhase));
                 completion = new SettingsFeature.ReloadCompletion(reload.token(), result);
                 successful = result.isSuccessful();
                 diagnostics = settingsDiagnostics(result);
@@ -254,15 +254,8 @@ public final class SettingsJobRunner {
                 Optional.of(directory + " /omitRedundantSliders"));
     }
 
-    /** Converts one Save failure or warning set to coordinator-owned structured diagnostics. */
-    private static List<JobCoordinator.Diagnostic> settingsDiagnostics(Settings.PersistenceResult result) {
-        if (!result.isSuccessful())
-            return List.of(settingsDiagnostic(result.getFailure().orElseThrow()));
-        return result.getDiagnostics().stream().map(SettingsJobRunner::settingsDiagnostic).toList();
-    }
-
-    /** Converts one Reload failure or warning set to coordinator-owned structured diagnostics. */
-    private static List<JobCoordinator.Diagnostic> settingsDiagnostics(Settings.InitializationResult result) {
+    /** Converts one Save or Reload failure or warning set to coordinator-owned structured diagnostics. */
+    private static List<JobCoordinator.Diagnostic> settingsDiagnostics(Settings.Result result) {
         if (!result.isSuccessful())
             return List.of(settingsDiagnostic(result.getFailure().orElseThrow()));
         return result.getDiagnostics().stream().map(SettingsJobRunner::settingsDiagnostic).toList();

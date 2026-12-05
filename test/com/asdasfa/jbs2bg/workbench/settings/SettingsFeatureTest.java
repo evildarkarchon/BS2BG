@@ -61,7 +61,7 @@ final class SettingsFeatureTest {
         Path fixtures = Path.of("test-resources", "json-oracles", "settings");
         Files.copy(fixtures.resolve("standard.json"), directory.resolve("settings.json"));
         Files.copy(fixtures.resolve("uunp.json"), directory.resolve("settings_UUNP.json"));
-        Settings.InitializationResult initialized = store.reload();
+        Settings.Result initialized = store.reload();
         assertTrue(initialized.isSuccessful());
         SettingsFeature feature = new SettingsFeature(store, initialized);
 
@@ -72,7 +72,7 @@ final class SettingsFeatureTest {
         assertEquals(SettingsFeature.OutcomeKind.REJECTED, rejected.frame().outcome());
         assertEquals("not-a-number", rejected.frame().editor().orElseThrow().small());
         assertFalse(rejected.frame().validation().isEmpty());
-        assertEquals(2f, store.getMultiplier("Exponent"));
+        assertEquals(2f, store.snapshot().standard().multiplier("Exponent"));
 
         assertTrue(feature.dispatch(new SettingsFeature.EditEntry(
                 "Waist", "Waist", Optional.of("0"), Optional.of("1"), Optional.of("2"), true)).accepted());
@@ -90,24 +90,24 @@ final class SettingsFeatureTest {
         assertEquals(2f, save.replacement().standard().multipliers().get("Waist"));
         assertFalse(store.snapshot().standard().multipliers().containsKey("Waist"));
 
-        Settings.PersistenceResult persistence = store.persist(save.replacement());
+        Settings.Result persistence = store.persist(save.replacement());
         SettingsFeature.Update saved = feature.complete(new SettingsFeature.SaveCompletion(save.token(), persistence));
 
         assertTrue(saved.accepted());
         assertEquals(SettingsFeature.OutcomeKind.SAVED, saved.frame().outcome());
         assertFalse(saved.frame().dirty());
         assertEquals(2f, store.snapshot().standard().multipliers().get("Waist"));
-        assertEquals(0.25f, store.snapshot().uunp().defaults().get("New Slider").getValueSmall());
-        Settings.InitializationResult startup = store.reload();
+        assertEquals(0.25f, store.snapshot().uunp().defaults().get("New Slider").valueSmall());
+        Settings.Result startup = store.reload();
         assertTrue(startup.isSuccessful());
-        assertEquals(0.75f, store.snapshot().uunp().defaults().get("New Slider").getValueBig());
+        assertEquals(0.75f, store.snapshot().uunp().defaults().get("New Slider").valueBig());
     }
 
     /** Names beyond the Settings reader's UTF-8 token limit are rejected before they can dirty either draft. */
     @Test
     void rejectsEntryNamesBeyondTheReaderUtf8Limit(@TempDir Path directory) {
         Settings store = new Settings(directory);
-        Settings.InitializationResult startup = store.reload();
+        Settings.Result startup = store.reload();
         assertTrue(startup.isSuccessful());
         SettingsFeature feature = new SettingsFeature(store, startup);
         String oversizedName = "😀".repeat(262_145);
@@ -124,7 +124,7 @@ final class SettingsFeatureTest {
     @Test
     void failedSaveRetryRecapturesTheLatestDraft(@TempDir Path directory) throws Exception {
         Settings store = new Settings(directory);
-        Settings.InitializationResult startup = store.reload();
+        Settings.Result startup = store.reload();
         assertTrue(startup.isSuccessful());
         SettingsFeature feature = new SettingsFeature(store, startup);
         assertTrue(feature.dispatch(new SettingsFeature.EditEntry(
@@ -135,7 +135,7 @@ final class SettingsFeatureTest {
         Files.deleteIfExists(directory.resolve("settings_UUNP.json"));
         Files.deleteIfExists(directory.resolve(".bs2bg-settings.lock"));
         Files.delete(directory);
-        Settings.PersistenceResult failedPersistence = store.persist(first.replacement());
+        Settings.Result failedPersistence = store.persist(first.replacement());
 
         SettingsFeature.Update failed = feature.complete(
                 new SettingsFeature.SaveCompletion(first.token(), failedPersistence));
@@ -160,7 +160,7 @@ final class SettingsFeatureTest {
     @Test
     void pendingSaveRejectsDraftMutationsUntilCompletion(@TempDir Path directory) {
         Settings store = new Settings(directory);
-        Settings.InitializationResult startup = store.reload();
+        Settings.Result startup = store.reload();
         assertTrue(startup.isSuccessful());
         SettingsFeature feature = new SettingsFeature(store, startup);
         assertTrue(feature.dispatch(new SettingsFeature.EditEntry(
@@ -184,7 +184,7 @@ final class SettingsFeatureTest {
     @Test
     void dirtyReloadCancellationRetainsTheDraft(@TempDir Path directory) {
         Settings store = new Settings(directory);
-        Settings.InitializationResult startup = store.reload();
+        Settings.Result startup = store.reload();
         assertTrue(startup.isSuccessful());
         SettingsFeature feature = new SettingsFeature(store, startup);
         assertTrue(feature.dispatch(new SettingsFeature.EditEntry(
@@ -200,14 +200,14 @@ final class SettingsFeatureTest {
         assertTrue(cancelled.effect().isEmpty());
         assertTrue(cancelled.frame().dirty());
         assertEquals("2.0", cancelled.frame().editor().orElseThrow().multiplier());
-        assertEquals(1f, store.getMultiplier("Waist"));
+        assertEquals(1f, store.snapshot().standard().multiplier("Waist"));
     }
 
     /** Removing one exact case variant retains inversion for the other visible Settings row. */
     @Test
     void removingCaseDistinctEntryRetainsInversionForRemainingEntry(@TempDir Path directory) {
         Settings store = new Settings(directory);
-        Settings.InitializationResult startup = store.reload();
+        Settings.Result startup = store.reload();
         assertTrue(startup.isSuccessful());
         Settings.Snapshot loaded = store.snapshot();
         LinkedHashMap<String, Float> multipliers = new LinkedHashMap<>(loaded.standard().multipliers());
@@ -238,7 +238,7 @@ final class SettingsFeatureTest {
     @Test
     void editingCaseDistinctEntryCanClearSharedInversion(@TempDir Path directory) {
         Settings store = new Settings(directory);
-        Settings.InitializationResult startup = store.reload();
+        Settings.Result startup = store.reload();
         assertTrue(startup.isSuccessful());
         Settings.Snapshot loaded = store.snapshot();
         LinkedHashMap<String, Float> multipliers = new LinkedHashMap<>(loaded.standard().multipliers());
@@ -268,7 +268,7 @@ final class SettingsFeatureTest {
     @Test
     void removingCaseDistinctEntryPreservesDifferentInversionToken(@TempDir Path directory) {
         Settings store = new Settings(directory);
-        Settings.InitializationResult startup = store.reload();
+        Settings.Result startup = store.reload();
         assertTrue(startup.isSuccessful());
         Settings.Snapshot loaded = store.snapshot();
         LinkedHashMap<String, Float> multipliers = new LinkedHashMap<>(loaded.standard().multipliers());
@@ -296,7 +296,7 @@ final class SettingsFeatureTest {
     @Test
     void dirtyReloadDiscardReplacesTheDraftAfterCompletion(@TempDir Path directory) {
         Settings store = new Settings(directory);
-        Settings.InitializationResult startup = store.reload();
+        Settings.Result startup = store.reload();
         assertTrue(startup.isSuccessful());
         SettingsFeature feature = new SettingsFeature(store, startup);
         assertTrue(feature.dispatch(new SettingsFeature.EditEntry(
@@ -324,7 +324,7 @@ final class SettingsFeatureTest {
     void failedConfirmedReloadRetryRequiresFreshConfirmationForNewDrafts(@TempDir Path directory)
             throws Exception {
         Settings store = new Settings(directory);
-        Settings.InitializationResult startup = store.reload();
+        Settings.Result startup = store.reload();
         assertTrue(startup.isSuccessful());
         SettingsFeature feature = new SettingsFeature(store, startup);
         assertTrue(feature.dispatch(new SettingsFeature.EditEntry(
@@ -356,7 +356,7 @@ final class SettingsFeatureTest {
     @Test
     void dirtyReloadSavePersistsTheDraftBeforeReloading(@TempDir Path directory) {
         Settings store = new Settings(directory);
-        Settings.InitializationResult startup = store.reload();
+        Settings.Result startup = store.reload();
         assertTrue(startup.isSuccessful());
         SettingsFeature feature = new SettingsFeature(store, startup);
         assertTrue(feature.dispatch(new SettingsFeature.EditEntry(
@@ -378,7 +378,7 @@ final class SettingsFeatureTest {
         assertTrue(saved.accepted());
         assertFalse(saved.frame().dirty());
         assertEquals(SettingsFeature.OutcomeKind.SAVED, saved.frame().outcome());
-        assertEquals(2f, store.getMultiplier("Waist"));
+        assertEquals(2f, store.snapshot().standard().multiplier("Waist"));
 
         SettingsFeature.Update reloaded = feature.complete(new SettingsFeature.ReloadCompletion(
                 reload.token(), store.reload()));
@@ -394,7 +394,7 @@ final class SettingsFeatureTest {
     @Test
     void failedDirtyReloadSaveRetryStillContinuesToReload(@TempDir Path directory) throws Exception {
         Settings store = new Settings(directory);
-        Settings.InitializationResult startup = store.reload();
+        Settings.Result startup = store.reload();
         assertTrue(startup.isSuccessful());
         SettingsFeature feature = new SettingsFeature(store, startup);
         assertTrue(feature.dispatch(new SettingsFeature.EditEntry(
@@ -428,7 +428,7 @@ final class SettingsFeatureTest {
     @Test
     void cancelledDirtyReloadSaveRetryStillContinuesToReload(@TempDir Path directory) {
         Settings store = new Settings(directory);
-        Settings.InitializationResult startup = store.reload();
+        Settings.Result startup = store.reload();
         assertTrue(startup.isSuccessful());
         SettingsFeature feature = new SettingsFeature(store, startup);
         assertTrue(feature.dispatch(new SettingsFeature.EditEntry(
@@ -456,7 +456,7 @@ final class SettingsFeatureTest {
     @Test
     void freshSaveAfterFailedReloadSaveDoesNotContinueTheReload(@TempDir Path directory) throws Exception {
         Settings store = new Settings(directory);
-        Settings.InitializationResult startup = store.reload();
+        Settings.Result startup = store.reload();
         assertTrue(startup.isSuccessful());
         SettingsFeature feature = new SettingsFeature(store, startup);
         assertTrue(feature.dispatch(new SettingsFeature.EditEntry(
@@ -492,7 +492,7 @@ final class SettingsFeatureTest {
     @Test
     void freshSaveAfterCancelledReloadSaveDoesNotContinueTheReload(@TempDir Path directory) {
         Settings store = new Settings(directory);
-        Settings.InitializationResult startup = store.reload();
+        Settings.Result startup = store.reload();
         assertTrue(startup.isSuccessful());
         SettingsFeature feature = new SettingsFeature(store, startup);
         assertTrue(feature.dispatch(new SettingsFeature.EditEntry(
@@ -529,7 +529,7 @@ final class SettingsFeatureTest {
         Path uunp = directory.resolve("settings_UUNP.json");
         Files.copy(fixtures.resolve("standard.json"), standard);
         Files.copy(fixtures.resolve("uunp.json"), uunp);
-        Settings.InitializationResult initialized = store.reload();
+        Settings.Result initialized = store.reload();
         SettingsFeature feature = new SettingsFeature(store, initialized);
         byte[] priorStandard = Files.readAllBytes(standard);
         byte[] priorUunp = Files.readAllBytes(uunp);
@@ -550,7 +550,7 @@ final class SettingsFeatureTest {
                 requested.effect().orElseThrow());
         assertTrue(Files.exists(transaction));
 
-        Settings.InitializationResult initialization = store.reload();
+        Settings.Result initialization = store.reload();
         SettingsFeature.Update recovered = feature.complete(
                 new SettingsFeature.ReloadCompletion(reload.token(), initialization));
 
@@ -568,7 +568,7 @@ final class SettingsFeatureTest {
     @Test
     void omitRedundantSlidersPersistsInTheProfileLocalGenerationStore(@TempDir Path directory) throws Exception {
         Settings store = new Settings(directory);
-        Settings.InitializationResult startup = store.reload();
+        Settings.Result startup = store.reload();
         assertTrue(startup.isSuccessful());
         GenerationPreferencesStore preferences = new GenerationPreferencesStore(directory);
         preferences.save(false);
@@ -609,7 +609,7 @@ final class SettingsFeatureTest {
     @Test
     void oversizedGenerationPreferenceFallsBackWithNotice(@TempDir Path directory) throws Exception {
         Settings store = new Settings(directory);
-        Settings.InitializationResult startup = store.reload();
+        Settings.Result startup = store.reload();
         assertTrue(startup.isSuccessful());
         Files.writeString(directory.resolve("workbench-generation.properties"),
                 "omitRedundantSliders=true" + " ".repeat(4096));
@@ -625,7 +625,7 @@ final class SettingsFeatureTest {
     @Test
     void dismissNoticeAfterFailedSaveResetsOutcomeToNone(@TempDir Path directory) throws Exception {
         Settings store = new Settings(directory);
-        Settings.InitializationResult startup = store.reload();
+        Settings.Result startup = store.reload();
         assertTrue(startup.isSuccessful());
         SettingsFeature feature = new SettingsFeature(store, startup);
         assertTrue(feature.dispatch(new SettingsFeature.EditEntry(

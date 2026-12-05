@@ -204,7 +204,7 @@ class OutputDrawerTest extends ModuleTest<OutputDrawer> {
     /** Ctrl+G publishes all captured Output tabs through the central job without moving editor focus. */
     @Test
     void generateRendersReadOnlyOutputTabsWithoutStealingFocus() throws Exception {
-        Settings.InitializationResult initialized = fixture().startup();
+        Settings.Result initialized = fixture().startup();
         assertTrue(initialized.isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = manualJobs(worker);
@@ -246,7 +246,7 @@ class OutputDrawerTest extends ModuleTest<OutputDrawer> {
     /** Output controls realize accepted copy and complete/selected export effects without reading editable UI state. */
     @Test
     void copyAndExportOutputUseThePlatformAdapterAndCentralJobPath() throws Exception {
-        Settings.InitializationResult initialized = fixture().startup();
+        Settings.Result initialized = fixture().startup();
         assertTrue(initialized.isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = manualJobs(worker);

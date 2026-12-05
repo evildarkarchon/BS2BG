@@ -230,7 +230,7 @@ class SettingsAreaTest extends AreaTest<SettingsArea> {
             publication.runNext();
 
             assertFalse(jobs.frame().active());
-            assertEquals(2f, fixture().settings().getMultiplier("Waist"));
+            assertEquals(2f, fixture().settings().snapshot().standard().multiplier("Waist"));
             assertFalse(hosted().<Button>node("reloadSettingsButton").isDisabled());
             assertTrue(hosted().<Button>node("saveSettingsButton").isDisabled());
             assertEquals("Standard and UUNP Settings are saved together.",
@@ -283,7 +283,7 @@ class SettingsAreaTest extends AreaTest<SettingsArea> {
     /** The generation preference remains unchanged until its JavaFX-captured worker operation executes. */
     @Test
     void generationPreferenceToggleRunsOnTheApplicationWorker() throws Exception {
-        Settings.InitializationResult initialized = fixture().startup();
+        Settings.Result initialized = fixture().startup();
         assertTrue(initialized.isSuccessful());
         GenerationPreferencesStore store = new GenerationPreferencesStore(temporaryDirectory);
         store.save(false);
@@ -327,7 +327,7 @@ class SettingsAreaTest extends AreaTest<SettingsArea> {
     /** Dirty Reload cancellation retains the draft, while Save persists it before the original Reload continues. */
     @Test
     void dirtySettingsReloadConfirmsAndSavesBeforeReloading() throws Exception {
-        Settings.InitializationResult initialized = fixture().startup();
+        Settings.Result initialized = fixture().startup();
         assertTrue(initialized.isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
@@ -382,7 +382,7 @@ class SettingsAreaTest extends AreaTest<SettingsArea> {
             publication.runNext();
             assertTrue(jobs.frame().active());
             assertEquals("Reload Settings", jobs.frame().attempt().orElseThrow().operation().name());
-            assertEquals(2f, fixture().settings().getMultiplier("Waist"));
+            assertEquals(2f, fixture().settings().snapshot().standard().multiplier("Waist"));
         });
 
         Thread reloadWorker = worker.runNextAsync();
@@ -393,7 +393,7 @@ class SettingsAreaTest extends AreaTest<SettingsArea> {
             publication.runNext();
             publication.runNext();
             assertFalse(jobs.frame().active());
-            assertEquals(2f, fixture().settings().getMultiplier("Waist"));
+            assertEquals(2f, fixture().settings().snapshot().standard().multiplier("Waist"));
             assertTrue(((Button) hosted().namespace().get("saveSettingsButton")).isDisabled());
             assertEquals("2.0", ((TextField) hosted().namespace().get("settingsMultiplierInput")).getText());
             hosted().stage().close();
@@ -403,7 +403,7 @@ class SettingsAreaTest extends AreaTest<SettingsArea> {
     /** Dirty Reload Discard admits Reload directly and replaces the retained draft only after worker completion. */
     @Test
     void dirtySettingsReloadDiscardAdmitsReloadWithoutSaving() throws Exception {
-        Settings.InitializationResult initialized = fixture().startup();
+        Settings.Result initialized = fixture().startup();
         assertTrue(initialized.isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
@@ -438,7 +438,7 @@ class SettingsAreaTest extends AreaTest<SettingsArea> {
 
             assertTrue(jobs.frame().active());
             assertEquals("Reload Settings", jobs.frame().attempt().orElseThrow().operation().name());
-            assertEquals(1f, fixture().settings().getMultiplier("Waist"));
+            assertEquals(1f, fixture().settings().snapshot().standard().multiplier("Waist"));
             assertEquals("2.0", ((TextField) hosted().namespace().get("settingsMultiplierInput")).getText());
         });
 
@@ -450,7 +450,7 @@ class SettingsAreaTest extends AreaTest<SettingsArea> {
             publication.runNext();
             publication.runNext();
             assertFalse(jobs.frame().active());
-            assertEquals(4f, fixture().settings().getMultiplier("Waist"));
+            assertEquals(4f, fixture().settings().snapshot().standard().multiplier("Waist"));
             assertTrue(((Button) hosted().namespace().get("saveSettingsButton")).isDisabled());
             assertEquals("4.0", ((TextField) hosted().namespace().get("settingsMultiplierInput")).getText());
             hosted().stage().close();
