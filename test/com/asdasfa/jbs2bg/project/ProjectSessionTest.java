@@ -988,6 +988,57 @@ class ProjectSessionTest {
     }
 
     /**
+     * Verifies that bulk NPC addition enforces the same field rules as single-NPC
+     * authoring on both new and already-existing rows, and trims identities before
+     * checking whether an NPC is already present.
+     */
+    @Test
+    void filteredBulkNpcAddEnforcesFieldValidationAndTrimmedIdentityMatching() {
+        ProjectSession session = ProjectSessions.create(emptySettings());
+        session.newProject();
+        session.apply(SliderPresetEdits.create("Alpha"));
+        session.apply(NpcMorphAssignmentEdits.addNpc(new NpcMorphAssignmentSnapshot(
+                "Lydia", "Skyrim.esm", "HousecarlWhiterun", "NordRace", "000A2C94", List.of())));
+        ProjectSnapshot before = session.getSnapshot();
+
+        // Malformed fields on an already-existing identity must still reject the batch.
+        ProjectOutcome badExistingPlugin = session.apply(NpcMorphAssignmentEdits.addNpcs(List.of(
+                new NpcMorphAssignmentSnapshot("Lydia", "Skyrim|Bad.esm", "HousecarlWhiterun",
+                        "NordRace", "000A2C94", List.of()))));
+        ProjectOutcome badExistingFormId = session.apply(NpcMorphAssignmentEdits.addNpcs(List.of(
+                new NpcMorphAssignmentSnapshot("Lydia", "Skyrim.esm", "HousecarlWhiterun",
+                        "NordRace", "ZZ000001", List.of()))));
+        // Malformed fields on a new row must reject the whole batch atomically.
+        ProjectOutcome badNewFormId = session.apply(NpcMorphAssignmentEdits.addNpcs(List.of(
+                new NpcMorphAssignmentSnapshot("Good", "Skyrim.esm", "GoodEditor", "NordRace", "000001", List.of()),
+                new NpcMorphAssignmentSnapshot("Bad", "Skyrim.esm", "BadEditor", "NordRace", "not-hex", List.of()))));
+
+        assertNpcRejected(badExistingPlugin, ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_PLUGIN_INVALID, before);
+        assertNpcRejected(badExistingFormId, ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_FORM_ID_INVALID, before);
+        assertNpcRejected(badNewFormId, ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_FORM_ID_INVALID, before);
+        assertSame(before, session.getSnapshot());
+
+        // Surrounding whitespace trims before matching existing identities (skipping Lydia) and normalizes new rows.
+        ProjectOutcome trimmedSkip = session.apply(NpcMorphAssignmentEdits.addNpcs(List.of(
+                new NpcMorphAssignmentSnapshot("  ", " Skyrim.esm ", " HousecarlWhiterun ",
+                        " NordRace ", "000A2C94", List.of()))));
+        assertInstanceOf(UnchangedOutcome.class, trimmedSkip);
+        assertSame(before, trimmedSkip.getSnapshot());
+
+        ProjectOutcome normalizedAdd = session.apply(NpcMorphAssignmentEdits.addNpcs(List.of(
+                new NpcMorphAssignmentSnapshot("  ", " Skyrim.esm ", " Aela ", " NordRace ",
+                        "0001A696", List.of("alpha")))));
+        assertInstanceOf(ChangedOutcome.class, normalizedAdd);
+        NpcMorphAssignmentSnapshot aela = normalizedAdd.getSnapshot().getNpcMorphAssignments().getFirst();
+        assertEquals("Unnamed (Aela)", aela.getDisplayName());
+        assertEquals("Skyrim.esm", aela.getPluginName());
+        assertEquals("Aela", aela.getEditorId());
+        assertEquals("NordRace", aela.getRace());
+        assertEquals("1A696", aela.getFormId());
+        assertEquals(List.of("Alpha"), aela.getSliderPresetNames());
+    }
+
+    /**
      * Verifies that fill-empty consumes explicit caller-owned choices, preserves
      * non-empty NPCs, and rejects a mixed-validity choice set without partial fill.
      */

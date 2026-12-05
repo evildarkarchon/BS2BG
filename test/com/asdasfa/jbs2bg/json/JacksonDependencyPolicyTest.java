@@ -147,12 +147,13 @@ final class JacksonDependencyPolicyTest {
      */
     @Test
     void projectLoadingUsesOnlyTheOwnedJacksonReader() throws IOException {
-        String loader = Files.readString(
-                Path.of("src/com/asdasfa/jbs2bg/project/ProjectFileLoader.java"));
+        assertFalse(Files.exists(Path.of("src/com/asdasfa/jbs2bg/project/ProjectFileLoader.java")));
+        String session = Files.readString(
+                Path.of("src/com/asdasfa/jbs2bg/project/DefaultProjectSession.java"));
 
-        assertTrue(loader.contains("ProjectJacksonAdapter.read(source, settings, operation)"));
-        assertFalse(loader.contains("LegacyProjectFileLoader"));
-        assertFalse(loader.contains("com.eclipsesource.json"));
+        assertTrue(session.contains("ProjectJacksonAdapter.read(source, pinnedSettings(), operation)"));
+        assertFalse(session.contains("LegacyProjectFileLoader"));
+        assertFalse(session.contains("com.eclipsesource.json"));
         try (var sources = Files.walk(Path.of("src"))) {
             List<String> legacyCodecImporters = sources
                     .filter(path -> path.toString().endsWith(".java"))

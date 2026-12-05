@@ -155,7 +155,7 @@ final class BodySlidePresetFileParser {
      */
     private static ParsedPreset parsePreset(Element element, String presetElement, Settings.Snapshot settings,
                                             ProjectOperationContext context) {
-        String name = element.getAttribute("name").replace('.', ' ').trim();
+        String name = ProjectValueRules.normalizeImportedSliderPresetName(element.getAttribute("name"));
 
         Map<String, MutableChoice> choices = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         NodeList sliderNodes = element.getElementsByTagName("SetSlider");
@@ -233,7 +233,7 @@ final class BodySlidePresetFileParser {
      */
     private static void parseChoice(Element element, String choiceElement, Map<String, MutableChoice> choices) {
         String name = element.getAttribute("name");
-        if (name.trim().isEmpty())
+        if (ProjectValueRules.validateSliderChoiceName(name).isPresent())
             throw new InvalidBodySlidePresetException(ProjectDiagnosticCodes.SLIDER_PRESET_XML_STRUCTURE_INVALID,
                     choiceElement + "/@name", "A BodySlide slider name must not be empty.");
 

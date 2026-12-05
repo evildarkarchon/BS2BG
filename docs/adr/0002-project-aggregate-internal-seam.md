@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-27
-superseded-by: ADR-0004 only for the frozen ProjectSession/ProjectSnapshot surface; the internal Project aggregate decision remains accepted
+superseded-by: ADR-0004 (frozen ProjectSession/ProjectSnapshot surface) and ADR-0013 (keeping missing-target lookups and Settings-independent value validation outside Project, and ProjectFileLoader / double Project.from on Open); the internal Project aggregate decision remains accepted
 ---
 
 # Project aggregate is an internal seam of ProjectSession

@@ -31,8 +31,7 @@ public final class NPC {
 
         mod = values[0];
         editorId = values[2];
-        String displayName = values[1];
-        name = displayName.isEmpty() ? "Unnamed (" + editorId + ")" : displayName;
+        name = fallbackDisplayName(values[1], editorId);
         String[] raceParts = values[3].split("\"");
         // String.split drops a trailing empty value, so a lone quote otherwise has no race part to inspect.
         if (raceParts.length == 0)
@@ -43,13 +42,34 @@ public final class NPC {
     }
 
     /**
-     * Normalizes a legacy load-order-prefixed form ID for Project promotion.
+     * Keeps the final six digits and strips leading zeroes, preserving one zero.
+     * Callers validate source syntax where their input boundary requires it.
+     *
+     * @param value raw Form ID
+     * @return the load-order-independent Form ID representation
+     * @throws NullPointerException when value is null
      */
-    private static String normalizeFormId(String value) {
-        String normalized = value.trim();
+    public static String normalizeFormId(String value) {
+        String normalized = Objects.requireNonNull(value, "value").trim();
         if (normalized.length() > 6)
             normalized = normalized.substring(normalized.length() - 6);
         return normalized.replaceFirst("^0+(?!$)", "");
+    }
+
+    /**
+     * Returns the trimmed display name, or the legacy fallback label when the
+     * display name is absent or blank.
+     *
+     * @param displayName optional display name
+     * @param editorId    NPC editor ID embedded in the fallback label
+     * @return non-blank display name
+     * @throws NullPointerException when editorId is null
+     */
+    public static String fallbackDisplayName(String displayName, String editorId) {
+        String normalizedEditorId = Objects.requireNonNull(editorId, "editorId").trim();
+        if (displayName == null || displayName.isBlank())
+            return "Unnamed (" + normalizedEditorId + ")";
+        return displayName.trim();
     }
 
     /**

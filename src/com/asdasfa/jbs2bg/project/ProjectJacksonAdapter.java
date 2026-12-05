@@ -36,7 +36,7 @@ import tools.jackson.core.TokenStreamLocation;
 
 /**
  * Owned Jackson streaming adapter for Project persistence. Production reading and
- * writing reach it through {@link ProjectFileLoader} and {@link ProjectFileWriter}.
+ * writing reach it through {@link DefaultProjectSession} and {@link ProjectFileWriter}.
  */
 final class ProjectJacksonAdapter {
 
@@ -83,6 +83,8 @@ final class ProjectJacksonAdapter {
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(settings, "settings");
         ProjectOperationContext operation = Objects.requireNonNull(context, "context");
+        operation.report(ProjectOperationProgress.indeterminate("Inspecting Project"));
+        operation.checkCancellation();
         Path normalizedSource = source.toAbsolutePath().normalize();
         long sourceSize;
         try {
@@ -253,10 +255,10 @@ final class ProjectJacksonAdapter {
                     "The Slider Preset catalog is incomplete.");
             String persistedName = reader.propertyName(path);
             String presetPath = child(path, persistedName);
-            String name = persistedName.replace('.', ' ').trim();
-            if (name.isEmpty()) {
-                throw reader.failure(ProjectDiagnosticCodes.SLIDER_PRESET_NAME_REQUIRED, presetPath,
-                        "A Slider Preset name must not be empty.");
+            String name = ProjectValueRules.normalizeImportedSliderPresetName(persistedName);
+            ProjectValueRules.Problem nameProblem = ProjectValueRules.validateSliderPresetName(name).orElse(null);
+            if (nameProblem != null) {
+                throw reader.failure(nameProblem.code(), presetPath, nameProblem.message());
             }
             if (identities.containsKey(name)) {
                 throw reader.failure(ProjectDiagnosticCodes.SLIDER_PRESET_NAME_DUPLICATE, presetPath,
@@ -308,10 +310,12 @@ final class ProjectJacksonAdapter {
         while ((token = reader.next(path + "/" + index)) != JsonToken.END_ARRAY) {
             String choicePath = path + "/" + index++;
             RawChoice choice = readSliderChoice(reader, token, choicePath);
-            if (!representedNames.add(choice.name())) {
-                throw reader.failure(ProjectDiagnosticCodes.SLIDER_CHOICE_NAME_DUPLICATE,
-                        child(choicePath, "name"),
-                        "A Slider Preset cannot contain duplicate slider-choice names.");
+            ProjectValueRules.Problem duplicateProblem = ProjectValueRules.validateUniqueSliderChoiceName(
+                    representedNames, choice.name()).orElse(null);
+            if (duplicateProblem != null) {
+                throw reader.failure(duplicateProblem.code(),
+                        child(choicePath, duplicateProblem.field()),
+                        duplicateProblem.message());
             }
             choices.add(choice);
         }
@@ -360,24 +364,17 @@ final class ProjectJacksonAdapter {
             }
         }
         requirePresent(name, reader, child(path, "name"), "name");
-        if (name.trim().isEmpty()) {
-            throw reader.failure(ProjectDiagnosticCodes.PROJECT_STRUCTURE_INVALID, child(path, "name"),
-                    "A slider-choice name must not be empty.");
+        ProjectValueRules.Problem nameProblem = ProjectValueRules.validateSliderChoiceName(name).orElse(null);
+        if (nameProblem != null) {
+            throw reader.failure(nameProblem.code(), child(path, nameProblem.field()), nameProblem.message());
         }
         requireSeen(smallSeen, reader, child(path, "valueSmall"), "valueSmall");
         requireSeen(bigSeen, reader, child(path, "valueBig"), "valueBig");
         // A saved Project must obey the same interpolation range accepted by ProjectSession edits.
-        if (minimum.intValue() < 0 || minimum.intValue() > 100) {
-            throw reader.failure(ProjectDiagnosticCodes.SLIDER_CHOICE_PERCENTAGE_INVALID,
-                    child(path, "pctMin"), "Slider-choice minimum percentage must be between 0 and 100.");
-        }
-        if (maximum.intValue() < 0 || maximum.intValue() > 100) {
-            throw reader.failure(ProjectDiagnosticCodes.SLIDER_CHOICE_PERCENTAGE_INVALID,
-                    child(path, "pctMax"), "Slider-choice maximum percentage must be between 0 and 100.");
-        }
-        if (minimum.intValue() > maximum.intValue()) {
-            throw reader.failure(ProjectDiagnosticCodes.SLIDER_CHOICE_PERCENTAGE_INVALID,
-                    child(path, "pctMin"), "Slider-choice minimum percentage must not exceed its maximum.");
+        ProjectValueRules.Problem pctProblem = ProjectValueRules.validateSliderChoicePercentages(
+                minimum.intValue(), maximum.intValue()).orElse(null);
+        if (pctProblem != null) {
+            throw reader.failure(pctProblem.code(), child(path, pctProblem.field()), pctProblem.message());
         }
         return new RawChoice(name, enabled.booleanValue(), small, big, minimum.intValue(), maximum.intValue());
     }
@@ -395,11 +392,12 @@ final class ProjectJacksonAdapter {
                     "The Custom Morph Target catalog is incomplete.");
             String persistedName = reader.propertyName(path);
             String targetPath = child(path, persistedName);
-            String name = persistedName.trim();
-            if (name.isEmpty()) {
-                throw reader.failure(ProjectDiagnosticCodes.CUSTOM_MORPH_TARGET_NAME_REQUIRED, targetPath,
-                        "A Custom Morph Target name must not be empty.");
+            ProjectValueRules.Problem nameProblem = ProjectValueRules.validateCustomMorphTargetName(persistedName)
+                    .orElse(null);
+            if (nameProblem != null) {
+                throw reader.failure(nameProblem.code(), targetPath, nameProblem.message());
             }
+            String name = ProjectValueRules.normalizeCustomMorphTargetName(persistedName);
             if (!identities.add(name)) {
                 throw reader.failure(ProjectDiagnosticCodes.CUSTOM_MORPH_TARGET_NAME_DUPLICATE, targetPath,
                         "A Custom Morph Target with this name already exists in the Project file.");
@@ -464,7 +462,7 @@ final class ProjectJacksonAdapter {
         String pluginName = null;
         String editorId = null;
         String race = null;
-        String formId = null;
+        String rawFormId = null;
         List<AssignmentReference> assignments = null;
         Set<String> seen = new LinkedHashSet<>();
         while ((token = reader.next(path)) != JsonToken.END_OBJECT) {
@@ -477,7 +475,7 @@ final class ProjectJacksonAdapter {
                 case "Mod" -> pluginName = readString(reader, value, fieldPath);
                 case "EditorId" -> editorId = readString(reader, value, fieldPath);
                 case "Race" -> race = readString(reader, value, fieldPath);
-                case "FormId" -> formId = NpcFormIds.normalize(readString(reader, value, fieldPath));
+                case "FormId" -> rawFormId = readString(reader, value, fieldPath);
                 case "SliderPresets" -> assignments = readAssignments(reader, value, fieldPath);
                 default -> throw new AssertionError("Validated NPC field was not dispatched: " + field);
             }
@@ -485,9 +483,18 @@ final class ProjectJacksonAdapter {
         requirePresent(pluginName, reader, child(path, "Mod"), "Mod");
         requirePresent(editorId, reader, child(path, "EditorId"), "EditorId");
         requirePresent(race, reader, child(path, "Race"), "Race");
-        requirePresent(formId, reader, child(path, "FormId"), "FormId");
+        requirePresent(rawFormId, reader, child(path, "FormId"), "FormId");
         requirePresent(assignments, reader, child(path, "SliderPresets"), "SliderPresets");
-        return new RawNpcMorphAssignment(displayName, pluginName, editorId, race, formId, assignments);
+        ProjectValueRules.NpcValidation validation = ProjectValueRules.validateNpc(
+                pluginName, editorId, race, rawFormId);
+        if (validation.problem() != null) {
+            ProjectValueRules.Problem problem = validation.problem();
+            throw reader.failure(problem.code(), child(path, problem.field()), problem.message());
+        }
+        ProjectValueRules.NormalizedNpc normalized = validation.value();
+        // Persisted displayName is preserved verbatim on Open; only Mod, EditorId, Race, and FormId normalize.
+        return new RawNpcMorphAssignment(displayName, normalized.pluginName(), normalized.editorId(),
+                normalized.race(), normalized.formId(), assignments);
     }
 
     /**
@@ -540,15 +547,9 @@ final class ProjectJacksonAdapter {
             return pluginOrder != 0 ? pluginOrder : left.getEditorId().compareToIgnoreCase(right.getEditorId());
         });
 
-        boolean recovered = !diagnostics.isEmpty();
-        ProjectSnapshot assembled = new ProjectSnapshot(
-                parsed.presets(), targets, npcMorphAssignments, Optional.of(source), recovered,
-                recovered ? ProjectLifecycleStatus.RECOVERED : ProjectLifecycleStatus.FILE_BACKED);
         try {
-            Project validated = Project.from(assembled);
-            ProjectSnapshot canonical = validated.toSnapshot(Optional.of(source), recovered,
-                    recovered ? ProjectLifecycleStatus.RECOVERED : ProjectLifecycleStatus.FILE_BACKED);
-            return new Candidate(canonical, diagnostics);
+            Project validated = Project.from(parsed.presets(), targets, npcMorphAssignments);
+            return new Candidate(validated, source, diagnostics);
         } catch (IllegalArgumentException exception) {
             throw failure(ProjectDiagnosticCodes.PROJECT_STRUCTURE_INVALID, source.toString(), "/", 0, 0,
                     exception.getMessage());
@@ -915,12 +916,40 @@ final class ProjectJacksonAdapter {
     }
 
     /**
-     * Complete immutable result of reading one Project candidate.
+     * Complete immutable result of reading and validating one Project candidate.
+     *
+     * @param project     validated canonical aggregate ready for session publication
+     * @param source      normalized filesystem path that was opened
+     * @param diagnostics ordered recovery diagnostics
      */
-    record Candidate(ProjectSnapshot snapshot, List<ProjectDiagnostic> diagnostics) {
+    record Candidate(Project project, Path source, List<ProjectDiagnostic> diagnostics) {
         Candidate {
-            Objects.requireNonNull(snapshot, "snapshot");
+            Objects.requireNonNull(project, "project");
+            Objects.requireNonNull(source, "source");
             diagnostics = List.copyOf(diagnostics);
+        }
+
+        /**
+         * @return whether missing-reference recovery occurred while loading this candidate
+         */
+        boolean isRecovered() {
+            return !diagnostics.isEmpty();
+        }
+
+        /**
+         * @return lifecycle status implied by this candidate's recovery diagnostics
+         */
+        ProjectLifecycleStatus lifecycleStatus() {
+            return isRecovered() ? ProjectLifecycleStatus.RECOVERED : ProjectLifecycleStatus.FILE_BACKED;
+        }
+
+        /**
+         * Builds a detached snapshot view over the already-validated aggregate.
+         *
+         * @return detached snapshot carrying adopted file identity and recovery lifecycle
+         */
+        ProjectSnapshot snapshot() {
+            return project.toSnapshot(Optional.of(source), isRecovered(), lifecycleStatus());
         }
     }
 

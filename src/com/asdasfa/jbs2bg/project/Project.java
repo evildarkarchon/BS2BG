@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -15,35 +16,28 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Immutable Project content: the Slider Preset catalog, the Custom Morph Targets,
  * the NPC Morph Assignments, their canonical case-insensitive order, lookup by
- * name or identity, and referential integrity between Slider Presets and the
- * values that reference them (ADR-0002).
+ * name or identity, universal value invariants, and referential integrity between
+ * Slider Presets and the values that reference them (ADR-0002).
  *
- * <p>Lifecycle state (file identity, dirty, recovered) is deliberately not owned
- * here; the session supplies it when it asks for a {@link ProjectSnapshot}. There
- * is no lock, no JavaFX, and no file I/O.
+ * <p>Lifecycle state (file identity, dirty, recovered) and Settings-dependent
+ * slider-choice projection are deliberately not owned here; the session supplies
+ * lifecycle metadata for {@link ProjectSnapshot} creation and supplies narrow
+ * choice-projection callbacks for Settings-dependent Slider Preset edits. There
+ * is no lock, no Settings dependency, no JavaFX, and no file I/O.
  *
  * <p>Every operation that changes nothing returns {@code this}, so callers can
  * detect a no-op by instance identity. An operation that can violate a Project
- * rule returns a {@link Result}; one that cannot fail returns the next aggregate
- * directly. Operations <em>on</em> a Slider Preset, Custom Morph Target, or NPC
- * Morph Assignment the Project lacks are a caller error (the session looks up
- * first) and throw rather than diagnose; a <em>reference</em> to a Slider Preset
- * the catalog lacks, supplied through {@link #assignSliderPreset}, is a modder
- * mistake and is diagnosed. Two operations over caller-filtered batches relax
- * the throw: {@link #fillEmptyNpcMorphAssignments}, whose choices reference NPCs
- * as well as Slider Presets, diagnoses both so its diagnostics stay in choice
- * order; and {@link #removeNpcMorphAssignments}, which treats its selection as a
- * set to subtract and ignores an identity that names nothing.
+ * rule or name an absent target returns a {@link Result}; one that cannot fail
+ * returns the next aggregate directly.
  *
  * <p>Relationship operations (assign, unassign, clear) are written once over a
  * {@link ReferrerKey}, which names either referencing kind, so the two kinds
- * cannot drift apart. Single NPC Morph Assignment promotion and fill-empty
- * build on them; bulk promotion resolves the same catalog names before its
- * one immutable commit.
+ * cannot drift apart.
  */
 final class Project {
 
@@ -86,10 +80,30 @@ final class Project {
     static final Comparator<String> ASSIGNMENT_NAME_ORDER = String.CASE_INSENSITIVE_ORDER;
 
     /**
+     * Stable edit-request location for missing Slider Preset replacement values.
+     */
+    private static final SourceLocation SLIDER_PRESET_LOCATION = new SourceLocation(Optional.<Path>empty(),
+            Optional.of("slider-preset"), OptionalInt.empty(), OptionalInt.empty());
+    /**
      * Stable edit-request location for Slider Preset name rule violations.
      */
     private static final SourceLocation SLIDER_PRESET_NAME_LOCATION = new SourceLocation(Optional.<Path>empty(),
             Optional.of("slider-preset.name"), OptionalInt.empty(), OptionalInt.empty());
+    /**
+     * Stable edit-request location for missing slider-choice values.
+     */
+    private static final SourceLocation SLIDER_CHOICE_LOCATION = new SourceLocation(Optional.<Path>empty(),
+            Optional.of("slider-preset.slider-choice"), OptionalInt.empty(), OptionalInt.empty());
+    /**
+     * Stable edit-request location for slider-choice name rule violations.
+     */
+    private static final SourceLocation SLIDER_CHOICE_NAME_LOCATION = new SourceLocation(Optional.<Path>empty(),
+            Optional.of("slider-preset.slider-choice.name"), OptionalInt.empty(), OptionalInt.empty());
+    /**
+     * Stable edit-request location for slider-choice percentage rule violations.
+     */
+    private static final SourceLocation SLIDER_CHOICE_PERCENTAGE_LOCATION = new SourceLocation(Optional.<Path>empty(),
+            Optional.of("slider-preset.slider-choice.percentage"), OptionalInt.empty(), OptionalInt.empty());
     /**
      * Stable edit-request location for Custom Morph Target name rule violations.
      */
@@ -97,7 +111,13 @@ final class Project {
             Optional.<Path>empty(), Optional.of("custom-morph-target.name"), OptionalInt.empty(),
             OptionalInt.empty());
     /**
-     * Stable edit-request location for NPC Morph Assignment identity rule violations.
+     * Stable edit-request location for omitted NPC source values.
+     */
+    private static final SourceLocation NPC_MORPH_ASSIGNMENT_LOCATION = new SourceLocation(
+            Optional.<Path>empty(), Optional.of("npc-morph-assignment"), OptionalInt.empty(),
+            OptionalInt.empty());
+    /**
+     * Stable edit-request location for NPC Morph Assignment identity and field rule violations.
      */
     private static final SourceLocation NPC_MORPH_ASSIGNMENT_IDENTITY_LOCATION = new SourceLocation(
             Optional.<Path>empty(), Optional.of("npc-morph-assignment.identity"), OptionalInt.empty(),
@@ -125,8 +145,8 @@ final class Project {
 
     /**
      * Adopts already-canonical, already-unmodifiable collections. Only reached
-     * from {@link #from(ProjectSnapshot)}, {@link #empty()}, and operations on a
-     * valid aggregate, so no validation or copying happens here.
+     * from {@link #from(ProjectSnapshot)}, {@link #from(List, List, List)},
+     * {@link #empty()}, and operations on a valid aggregate.
      */
     private Project(List<SliderPresetSnapshot> sliderPresets, List<CustomMorphTargetSnapshot> customMorphTargets,
                     List<NpcMorphAssignmentSnapshot> npcMorphAssignments) {
@@ -148,37 +168,81 @@ final class Project {
 
     /**
      * Builds an aggregate from a snapshot's content, re-sorting each collection
-     * into canonical order and re-validating the Project invariants. Lifecycle
-     * metadata on the snapshot is ignored.
+     * into canonical order and enforcing every universal Project value,
+     * uniqueness, and referential-integrity invariant. Lifecycle metadata on the
+     * snapshot is ignored.
      *
      * @param snapshot source content
      * @return an aggregate over the snapshot's content
      * @throws NullPointerException     when snapshot is null
-     * @throws IllegalArgumentException when a Slider Preset or Custom Morph Target
-     *                                  name or an NPC Morph Assignment identity repeats without regard to
-     *                                  case, or when a referrer names a Slider Preset the catalog lacks
+     * @throws IllegalArgumentException when any value, uniqueness, or reference invariant is violated
      */
     static Project from(ProjectSnapshot snapshot) {
         Objects.requireNonNull(snapshot, "snapshot");
-        List<SliderPresetSnapshot> presets = sorted(snapshot.getSliderPresets(), SLIDER_PRESET_NAME_ORDER);
-        List<CustomMorphTargetSnapshot> targets = sorted(snapshot.getCustomMorphTargets(),
-                CUSTOM_MORPH_TARGET_NAME_ORDER);
-        List<NpcMorphAssignmentSnapshot> npcs = sorted(snapshot.getNpcMorphAssignments(),
-                NPC_MORPH_ASSIGNMENT_IDENTITY_ORDER);
+        return from(snapshot.getSliderPresets(), snapshot.getCustomMorphTargets(),
+                snapshot.getNpcMorphAssignments());
+    }
+
+    /**
+     * Builds an aggregate from detached catalog lists, re-sorting each collection
+     * into canonical order and enforcing every universal Project value,
+     * uniqueness, and referential-integrity invariant.
+     *
+     * @param sliderPresets       Slider Preset catalog
+     * @param customMorphTargets  Custom Morph Target collection
+     * @param npcMorphAssignments NPC Morph Assignment collection
+     * @return a validated canonical aggregate
+     * @throws NullPointerException     when any collection or element is null
+     * @throws IllegalArgumentException when any value, uniqueness, or reference invariant is violated
+     */
+    static Project from(List<SliderPresetSnapshot> sliderPresets, List<CustomMorphTargetSnapshot> customMorphTargets,
+                        List<NpcMorphAssignmentSnapshot> npcMorphAssignments) {
+        Objects.requireNonNull(sliderPresets, "sliderPresets");
+        Objects.requireNonNull(customMorphTargets, "customMorphTargets");
+        Objects.requireNonNull(npcMorphAssignments, "npcMorphAssignments");
+        List<SliderPresetSnapshot> presets = sorted(sliderPresets, SLIDER_PRESET_NAME_ORDER);
+        List<CustomMorphTargetSnapshot> targets = sorted(customMorphTargets, CUSTOM_MORPH_TARGET_NAME_ORDER);
+        List<NpcMorphAssignmentSnapshot> npcs = sorted(npcMorphAssignments, NPC_MORPH_ASSIGNMENT_IDENTITY_ORDER);
 
         Set<String> presetNames = new TreeSet<>(ASSIGNMENT_NAME_ORDER);
         for (SliderPresetSnapshot preset : presets) {
+            ProjectValueRules.Problem nameProblem = ProjectValueRules.validateSliderPresetName(preset.getName())
+                    .orElse(null);
+            if (nameProblem != null)
+                throw new IllegalArgumentException(nameProblem.message());
+            if (!preset.getName().equals(preset.getName().trim()))
+                throw new IllegalArgumentException("Slider Preset name must be trimmed: " + preset.getName());
+            ProjectValueRules.Problem choiceProblem = ProjectValueRules.validateSliderChoices(preset.getSliderChoices())
+                    .orElse(null);
+            if (choiceProblem != null)
+                throw new IllegalArgumentException(choiceProblem.message());
             if (!presetNames.add(preset.getName()))
                 throw new IllegalArgumentException("Slider Preset names must be unique: " + preset.getName());
         }
         Set<String> targetNames = new TreeSet<>(ASSIGNMENT_NAME_ORDER);
         for (CustomMorphTargetSnapshot target : targets) {
+            ProjectValueRules.Problem nameProblem = ProjectValueRules.validateCustomMorphTargetName(target.getName())
+                    .orElse(null);
+            if (nameProblem != null)
+                throw new IllegalArgumentException(nameProblem.message());
+            if (!target.getName().equals(target.getName().trim()))
+                throw new IllegalArgumentException("Custom Morph Target name must be trimmed: " + target.getName());
             if (!targetNames.add(target.getName()))
                 throw new IllegalArgumentException("Custom Morph Target names must be unique: " + target.getName());
             requireKnownPresets(presetNames, target.getSliderPresetNames(), "Custom Morph Target " + target.getName());
         }
         Set<NpcMorphAssignmentIdentity> identities = new HashSet<>();
         for (NpcMorphAssignmentSnapshot npc : npcs) {
+            ProjectValueRules.NpcValidation validation = ProjectValueRules.validateNpc(
+                    npc.getPluginName(), npc.getEditorId(), npc.getRace(), npc.getFormId());
+            if (validation.problem() != null)
+                throw new IllegalArgumentException(validation.problem().message());
+            if (!npc.getPluginName().equals(npc.getPluginName().trim())
+                    || !npc.getEditorId().equals(npc.getEditorId().trim())
+                    || !npc.getRace().equals(npc.getRace().trim())
+                    || !npc.getFormId().equals(npc.getFormId().trim()))
+                throw new IllegalArgumentException("NPC Morph Assignment fields must be trimmed: "
+                        + npc.getPluginName() + "/" + npc.getEditorId());
             if (!identities.add(identityOf(npc)))
                 throw new IllegalArgumentException("NPC Morph Assignment identities must be unique: "
                         + npc.getPluginName() + "/" + npc.getEditorId());
@@ -262,53 +326,88 @@ final class Project {
     }
 
     /**
-     * Builds the duplicate-name diagnostic shared by add and rename.
+     * Builds a Slider Preset name diagnostic at the stable name location.
+     */
+    private static ProjectDiagnostic sliderPresetNameDiagnostic(String code, String message) {
+        return new ProjectDiagnostic(code, DiagnosticSeverity.ERROR, SLIDER_PRESET_NAME_LOCATION, message);
+    }
+
+    /**
+     * Translates a Slider Preset name rule problem into a Project diagnostic.
+     */
+    private static ProjectDiagnostic sliderPresetNameDiagnostic(ProjectValueRules.Problem problem) {
+        return sliderPresetNameDiagnostic(problem.code(), problem.message());
+    }
+
+    /**
+     * Translates a slider-choice rule problem into a Project diagnostic at its stable logical location.
+     */
+    private static ProjectDiagnostic sliderChoiceDiagnostic(ProjectValueRules.Problem problem) {
+        SourceLocation location = ProjectDiagnosticCodes.SLIDER_CHOICE_PERCENTAGE_INVALID.equals(problem.code())
+                ? SLIDER_CHOICE_PERCENTAGE_LOCATION
+                : SLIDER_CHOICE_NAME_LOCATION;
+        return new ProjectDiagnostic(problem.code(), DiagnosticSeverity.ERROR, location, problem.message());
+    }
+
+    /**
+     * Builds the duplicate-name diagnostic shared by add, duplicate, and rename.
      */
     private static ProjectDiagnostic duplicateSliderPresetName() {
-        return new ProjectDiagnostic(ProjectDiagnosticCodes.SLIDER_PRESET_NAME_DUPLICATE, DiagnosticSeverity.ERROR,
-                SLIDER_PRESET_NAME_LOCATION, "A Slider Preset with this name already exists.");
+        return sliderPresetNameDiagnostic(ProjectDiagnosticCodes.SLIDER_PRESET_NAME_DUPLICATE,
+                "A Slider Preset with this name already exists.");
+    }
+
+    /**
+     * Builds the diagnostic for naming a Slider Preset the catalog lacks.
+     */
+    private static ProjectDiagnostic sliderPresetNotFound() {
+        return sliderPresetNameDiagnostic(ProjectDiagnosticCodes.SLIDER_PRESET_NOT_FOUND,
+                "The requested Slider Preset does not exist.");
+    }
+
+    /**
+     * Builds a Custom Morph Target name diagnostic at the stable name location.
+     */
+    private static ProjectDiagnostic customMorphTargetNameDiagnostic(String code, String message) {
+        return new ProjectDiagnostic(code, DiagnosticSeverity.ERROR, CUSTOM_MORPH_TARGET_NAME_LOCATION, message);
     }
 
     /**
      * Builds the duplicate-name diagnostic for adding a Custom Morph Target.
      */
     private static ProjectDiagnostic duplicateCustomMorphTargetName() {
-        return new ProjectDiagnostic(ProjectDiagnosticCodes.CUSTOM_MORPH_TARGET_NAME_DUPLICATE,
-                DiagnosticSeverity.ERROR, CUSTOM_MORPH_TARGET_NAME_LOCATION,
+        return customMorphTargetNameDiagnostic(ProjectDiagnosticCodes.CUSTOM_MORPH_TARGET_NAME_DUPLICATE,
                 "A Custom Morph Target with this name already exists.");
     }
 
     /**
-     * Builds a duplicate-identity diagnostic at the NPC identity location. The
-     * code and location are the same for every way an identity can repeat; only
-     * the message differs, because the modder needs to know whether the Project
-     * already held the NPC, the promotion batch repeated it, or a fill decided it
-     * twice.
+     * Builds the diagnostic for naming a Custom Morph Target the Project lacks.
+     */
+    private static ProjectDiagnostic customMorphTargetNotFound() {
+        return customMorphTargetNameDiagnostic(ProjectDiagnosticCodes.CUSTOM_MORPH_TARGET_NOT_FOUND,
+                "The requested Custom Morph Target does not exist.");
+    }
+
+    /**
+     * Builds an NPC Morph Assignment diagnostic at the stable identity location.
+     */
+    private static ProjectDiagnostic npcDiagnostic(String code, String message) {
+        return new ProjectDiagnostic(code, DiagnosticSeverity.ERROR, NPC_MORPH_ASSIGNMENT_IDENTITY_LOCATION, message);
+    }
+
+    /**
+     * Builds a duplicate-identity diagnostic at the NPC identity location.
      */
     private static ProjectDiagnostic duplicateNpcMorphAssignmentIdentity(String message) {
-        return new ProjectDiagnostic(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_DUPLICATE, DiagnosticSeverity.ERROR,
-                NPC_MORPH_ASSIGNMENT_IDENTITY_LOCATION, message);
+        return npcDiagnostic(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_DUPLICATE, message);
     }
 
     /**
-     * Builds the diagnostic for a fill-empty choice naming an NPC Morph Assignment
-     * the Project lacks. It is the same code, location, and message the session
-     * reports when an edit names a missing NPC directly, so callers see one
-     * vocabulary.
+     * Builds the diagnostic for naming an NPC Morph Assignment the Project lacks.
      */
     private static ProjectDiagnostic npcMorphAssignmentNotFound() {
-        return new ProjectDiagnostic(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_NOT_FOUND, DiagnosticSeverity.ERROR,
-                NPC_MORPH_ASSIGNMENT_IDENTITY_LOCATION, "The requested NPC Morph Assignment does not exist.");
-    }
-
-    /**
-     * Builds the diagnostic for assigning a Slider Preset the catalog lacks. It is
-     * the same code, location, and message the session reports when an edit names
-     * a missing Slider Preset directly, so callers see one vocabulary.
-     */
-    private static ProjectDiagnostic sliderPresetNotFound() {
-        return new ProjectDiagnostic(ProjectDiagnosticCodes.SLIDER_PRESET_NOT_FOUND, DiagnosticSeverity.ERROR,
-                SLIDER_PRESET_NAME_LOCATION, "The requested Slider Preset does not exist.");
+        return npcDiagnostic(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_NOT_FOUND,
+                "The requested NPC Morph Assignment does not exist.");
     }
 
     /**
@@ -442,29 +541,188 @@ final class Project {
     }
 
     /**
-     * Adds a Slider Preset to the catalog. The name is stored exactly as carried by
-     * the value, so trimming and the non-empty / no-dot rules are the caller's;
-     * the duplicate check ignores surrounding whitespace like every lookup does.
+     * Validates a requested Slider Preset name, ensures it is unique, obtains
+     * its initial choices from the caller-supplied Settings projection, and adds
+     * the new non-UUNP Slider Preset in canonical order.
      *
-     * @param preset complete value to add
-     * @return the next aggregate, or a duplicate-name diagnostic when another
-     * Slider Preset already has this name without regard to case
+     * @param requestedName  caller-supplied name before trimming
+     * @param initialChoices supplies the initial synthesized defaults once the name is accepted
+     * @return the next aggregate or the first validation diagnostic
      */
-    Result addSliderPreset(SliderPresetSnapshot preset) {
-        Objects.requireNonNull(preset, "preset");
-        if (indexOfSliderPreset(preset.getName()) >= 0)
+    Result createSliderPreset(String requestedName, Supplier<List<SliderChoiceSnapshot>> initialChoices) {
+        Objects.requireNonNull(initialChoices, "initialChoices");
+        ProjectValueRules.Problem nameProblem = ProjectValueRules.validateSliderPresetName(requestedName).orElse(null);
+        if (nameProblem != null)
+            return Result.rejected(sliderPresetNameDiagnostic(nameProblem));
+        String normalizedName = ProjectValueRules.normalizeSliderPresetName(requestedName);
+        if (indexOfSliderPreset(normalizedName) >= 0)
             return Result.rejected(duplicateSliderPresetName());
+        List<SliderChoiceSnapshot> choices = Objects.requireNonNull(initialChoices.get(), "initialChoices");
+        ProjectValueRules.Problem choiceProblem = ProjectValueRules.validateSliderChoices(choices).orElse(null);
+        if (choiceProblem != null)
+            return Result.rejected(sliderChoiceDiagnostic(choiceProblem));
         List<SliderPresetSnapshot> presets = new ArrayList<>(sliderPresets);
-        presets.add(preset);
+        presets.add(new SliderPresetSnapshot(normalizedName, false, choices));
         return Result.of(new Project(sorted(presets, SLIDER_PRESET_NAME_ORDER), customMorphTargets,
                 npcMorphAssignments));
     }
 
     /**
+     * Validates and adds a complete Slider Preset value to the catalog. The name
+     * is trimmed and checked for non-empty / dot-free / unique rules, and every
+     * slider choice is checked for name, percentage, and uniqueness rules.
+     *
+     * @param preset complete value to add
+     * @return the next aggregate, or a diagnostic when a Slider Preset rule is violated
+     */
+    Result addSliderPreset(SliderPresetSnapshot preset) {
+        Objects.requireNonNull(preset, "preset");
+        ProjectValueRules.Problem nameProblem = ProjectValueRules.validateSliderPresetName(preset.getName())
+                .orElse(null);
+        if (nameProblem != null)
+            return Result.rejected(sliderPresetNameDiagnostic(nameProblem));
+        String normalizedName = ProjectValueRules.normalizeSliderPresetName(preset.getName());
+        if (indexOfSliderPreset(normalizedName) >= 0)
+            return Result.rejected(duplicateSliderPresetName());
+        ProjectValueRules.Problem choiceProblem = ProjectValueRules.validateSliderChoices(preset.getSliderChoices())
+                .orElse(null);
+        if (choiceProblem != null)
+            return Result.rejected(sliderChoiceDiagnostic(choiceProblem));
+        SliderPresetSnapshot normalized = normalizedName.equals(preset.getName())
+                ? preset
+                : new SliderPresetSnapshot(normalizedName, preset.isUunp(), preset.getSliderChoices());
+        List<SliderPresetSnapshot> presets = new ArrayList<>(sliderPresets);
+        presets.add(normalized);
+        return Result.of(new Project(sorted(presets, SLIDER_PRESET_NAME_ORDER), customMorphTargets,
+                npcMorphAssignments));
+    }
+
+    /**
+     * Duplicates an existing Slider Preset under a validated, normalized name.
+     * Missing source is diagnosed before duplicate-name validation.
+     *
+     * @param sourceName    existing logical Slider Preset name
+     * @param duplicateName requested name for the copy
+     * @return the next aggregate or the first diagnostic
+     */
+    Result duplicateSliderPreset(String sourceName, String duplicateName) {
+        int index = indexOfSliderPreset(sourceName);
+        if (index < 0)
+            return Result.rejected(sliderPresetNotFound());
+        ProjectValueRules.Problem nameProblem = ProjectValueRules.validateSliderPresetName(duplicateName).orElse(null);
+        if (nameProblem != null)
+            return Result.rejected(sliderPresetNameDiagnostic(nameProblem));
+        String normalizedName = ProjectValueRules.normalizeSliderPresetName(duplicateName);
+        if (indexOfSliderPreset(normalizedName) >= 0)
+            return Result.rejected(duplicateSliderPresetName());
+        SliderPresetSnapshot source = sliderPresets.get(index);
+        List<SliderPresetSnapshot> presets = new ArrayList<>(sliderPresets);
+        presets.add(new SliderPresetSnapshot(normalizedName, source.isUunp(), source.getSliderChoices()));
+        return Result.of(new Project(sorted(presets, SLIDER_PRESET_NAME_ORDER), customMorphTargets,
+                npcMorphAssignments));
+    }
+
+    /**
+     * Replaces one Slider Preset's complete value after checking existence,
+     * replacement presence, display-name rules, duplicate-name clash, and
+     * slider-choice validity, then invoking the caller's Settings-aware choice
+     * projection.
+     *
+     * @param currentName    existing logical Slider Preset name
+     * @param replacement    requested replacement value
+     * @param projectChoices callback receiving {@code (current, replacement)} to derive canonical effective choices
+     * @return the next aggregate, {@code this} on no-op, or the first diagnostic
+     */
+    Result updateSliderPreset(String currentName, SliderPresetSnapshot replacement,
+                              BiFunction<SliderPresetSnapshot, SliderPresetSnapshot,
+                                      List<SliderChoiceSnapshot>> projectChoices) {
+        Objects.requireNonNull(projectChoices, "projectChoices");
+        int index = indexOfSliderPreset(currentName);
+        if (index < 0)
+            return Result.rejected(sliderPresetNotFound());
+        if (replacement == null)
+            return Result.rejected(new ProjectDiagnostic(ProjectDiagnosticCodes.SLIDER_PRESET_VALUE_REQUIRED,
+                    DiagnosticSeverity.ERROR, SLIDER_PRESET_LOCATION,
+                    "A Slider Preset update requires a replacement value."));
+        ProjectValueRules.Problem nameProblem = ProjectValueRules.validateSliderPresetName(replacement.getName())
+                .orElse(null);
+        if (nameProblem != null)
+            return Result.rejected(sliderPresetNameDiagnostic(nameProblem));
+        SliderPresetSnapshot current = sliderPresets.get(index);
+        String normalizedName = ProjectValueRules.normalizeSliderPresetName(replacement.getName());
+        // Apply rename first so duplicate-name clashes report before slider-choice errors.
+        Result renamed = renameSliderPreset(current.getName(), normalizedName);
+        if (renamed.isRejected())
+            return renamed;
+        ProjectValueRules.Problem choiceProblem = ProjectValueRules.validateSliderChoices(
+                replacement.getSliderChoices()).orElse(null);
+        if (choiceProblem != null)
+            return Result.rejected(sliderChoiceDiagnostic(choiceProblem));
+        List<SliderChoiceSnapshot> projectedChoices = Objects.requireNonNull(
+                projectChoices.apply(current, replacement), "projectedChoices");
+        SliderPresetSnapshot projected = new SliderPresetSnapshot(normalizedName, replacement.isUunp(),
+                projectedChoices);
+        return Result.of(renamed.getProject().replaceSliderPreset(normalizedName, projected));
+    }
+
+    /**
+     * Changes a Slider Preset's UUNP flag using the caller-supplied default
+     * rebuild projection. Same-mode requests are no-ops without invoking the
+     * callback.
+     *
+     * @param name           existing logical Slider Preset name
+     * @param uunp           target UUNP flag
+     * @param rebuildChoices callback receiving the current preset to rebuild choices for the target mode
+     * @return the next aggregate, {@code this} on same-mode no-op, or a not-found diagnostic
+     */
+    Result setSliderPresetUunp(String name, boolean uunp,
+                               Function<SliderPresetSnapshot, List<SliderChoiceSnapshot>> rebuildChoices) {
+        Objects.requireNonNull(rebuildChoices, "rebuildChoices");
+        int index = indexOfSliderPreset(name);
+        if (index < 0)
+            return Result.rejected(sliderPresetNotFound());
+        SliderPresetSnapshot current = sliderPresets.get(index);
+        if (current.isUunp() == uunp)
+            return Result.of(this);
+        List<SliderChoiceSnapshot> rebuilt = Objects.requireNonNull(rebuildChoices.apply(current), "rebuiltChoices");
+        return Result.of(replaceSliderPreset(current.getName(),
+                new SliderPresetSnapshot(current.getName(), uunp, rebuilt)));
+    }
+
+    /**
+     * Validates and upserts one slider choice on an existing Slider Preset using
+     * the caller's Settings-aware effective-endpoint projection.
+     *
+     * @param presetName  existing logical Slider Preset name
+     * @param choice      requested slider choice
+     * @param applyChoice callback receiving {@code (current, choice)} to resolve and insert the choice
+     * @return the next aggregate, {@code this} on no-op, or the first diagnostic
+     */
+    Result setSliderChoice(String presetName, SliderChoiceSnapshot choice,
+                           BiFunction<SliderPresetSnapshot, SliderChoiceSnapshot,
+                                   List<SliderChoiceSnapshot>> applyChoice) {
+        Objects.requireNonNull(applyChoice, "applyChoice");
+        int index = indexOfSliderPreset(presetName);
+        if (index < 0)
+            return Result.rejected(sliderPresetNotFound());
+        if (choice == null)
+            return Result.rejected(new ProjectDiagnostic(ProjectDiagnosticCodes.SLIDER_CHOICE_REQUIRED,
+                    DiagnosticSeverity.ERROR, SLIDER_CHOICE_LOCATION,
+                    "A slider-choice edit requires a value."));
+        ProjectValueRules.Problem choiceProblem = ProjectValueRules.validateSliderChoice(choice).orElse(null);
+        if (choiceProblem != null)
+            return Result.rejected(sliderChoiceDiagnostic(choiceProblem));
+        SliderPresetSnapshot current = sliderPresets.get(index);
+        List<SliderChoiceSnapshot> nextChoices = Objects.requireNonNull(
+                applyChoice.apply(current, choice), "nextChoices");
+        return Result.of(replaceSliderPreset(current.getName(),
+                new SliderPresetSnapshot(current.getName(), current.isUunp(), nextChoices)));
+    }
+
+    /**
      * Replaces one Slider Preset's complete value under its current display name.
-     * The caller has already validated slider choices and rebuilt UUNP defaults;
-     * this only swaps the value. A display-name change is a {@link
-     * #renameSliderPreset(String, String) rename}, not a replace.
+     * Retained for Settings refreshes and XML upserts where the preset identity
+     * and choice payload are already established.
      *
      * @param name        existing logical Slider Preset name
      * @param replacement value carrying exactly the current display name
@@ -509,30 +767,31 @@ final class Project {
     /**
      * Changes a Slider Preset's display name, including case-only changes, and
      * rewrites every Custom Morph Target and NPC Morph Assignment reference to it.
-     * The new name is stored exactly as supplied, so trimming and the non-empty /
-     * no-dot rules are the caller's; the duplicate check ignores surrounding
-     * whitespace like every lookup does.
      *
      * @param currentName existing logical Slider Preset name
      * @param newName     requested display name
-     * @return the next aggregate, {@code this} when the display name is already
-     * exactly {@code newName}, or a duplicate-name diagnostic when a
-     * different Slider Preset already has that name without regard to case
-     * @throws IllegalArgumentException when no Slider Preset has the current name
+     * @return the next aggregate, {@code this} when the trimmed display name is
+     * already identical, or a diagnostic when the source is missing, the new name
+     * is invalid, or a different Slider Preset already has that name
      */
     Result renameSliderPreset(String currentName, String newName) {
-        Objects.requireNonNull(newName, "newName");
-        int index = requireSliderPreset(currentName);
+        int index = indexOfSliderPreset(currentName);
+        if (index < 0)
+            return Result.rejected(sliderPresetNotFound());
+        ProjectValueRules.Problem nameProblem = ProjectValueRules.validateSliderPresetName(newName).orElse(null);
+        if (nameProblem != null)
+            return Result.rejected(sliderPresetNameDiagnostic(nameProblem));
+        String normalizedNewName = ProjectValueRules.normalizeSliderPresetName(newName);
         SliderPresetSnapshot current = sliderPresets.get(index);
-        if (current.getName().equals(newName))
+        if (current.getName().equals(normalizedNewName))
             return Result.of(this);
-        int clash = indexOfSliderPreset(newName);
+        int clash = indexOfSliderPreset(normalizedNewName);
         if (clash >= 0 && clash != index)
             return Result.rejected(duplicateSliderPresetName());
         List<SliderPresetSnapshot> presets = new ArrayList<>(sliderPresets);
-        presets.set(index, new SliderPresetSnapshot(newName, current.isUunp(), current.getSliderChoices()));
+        presets.set(index, new SliderPresetSnapshot(normalizedNewName, current.isUunp(), current.getSliderChoices()));
         return Result.of(cascade(sorted(presets, SLIDER_PRESET_NAME_ORDER),
-                renamedNames(current.getName(), newName)));
+                renamedNames(current.getName(), normalizedNewName)));
     }
 
     /**
@@ -540,32 +799,41 @@ final class Project {
      * and NPC Morph Assignments, without reporting the removed references.
      *
      * @param name existing logical Slider Preset name
-     * @return the next aggregate
-     * @throws IllegalArgumentException when no Slider Preset has that name
+     * @return the next aggregate, or a not-found diagnostic when no Slider Preset has that name
      */
-    Project removeSliderPreset(String name) {
-        int index = requireSliderPreset(name);
+    Result removeSliderPreset(String name) {
+        int index = indexOfSliderPreset(name);
+        if (index < 0)
+            return Result.rejected(sliderPresetNotFound());
         String removedName = sliderPresets.get(index).getName();
         List<SliderPresetSnapshot> presets = new ArrayList<>(sliderPresets);
         presets.remove(index);
         // Removing an element keeps the remaining order, so no re-sort is needed.
-        return cascade(Collections.unmodifiableList(presets), withoutName(removedName));
+        return Result.of(cascade(Collections.unmodifiableList(presets), withoutName(removedName)));
     }
 
     /**
-     * Removes several already-resolved Slider Presets as one immutable fold. Because no intermediate aggregate is
-     * published, an invalid identity cannot expose a partial relationship cascade.
+     * Resolves and deduplicates case-insensitive Slider Preset names against this
+     * aggregate before removing all matched presets in one immutable fold.
      *
-     * @param names existing logical Slider Preset names
-     * @return the next aggregate, or this aggregate when the selection is empty
-     * @throws IllegalArgumentException when a name does not identify a Slider Preset
+     * @param names requested logical Slider Preset names
+     * @return the next aggregate, {@code this} when empty, or a diagnostic on null list or missing preset
      */
-    Project removeSliderPresets(List<String> names) {
-        Objects.requireNonNull(names, "names");
+    Result removeSliderPresets(List<String> names) {
+        if (names == null)
+            return Result.rejected(sliderPresetNameDiagnostic(ProjectDiagnosticCodes.SLIDER_PRESET_NAME_REQUIRED,
+                    "Filtered Slider Preset clearing requires an identity selection."));
+        Set<String> canonicalNames = new LinkedHashSet<>(names.size());
+        for (String name : names) {
+            int index = indexOfSliderPreset(name);
+            if (index < 0)
+                return Result.rejected(sliderPresetNotFound());
+            canonicalNames.add(sliderPresets.get(index).getName());
+        }
         Project next = this;
-        for (String name : names)
-            next = next.removeSliderPreset(Objects.requireNonNull(name, "name"));
-        return next;
+        for (String canonical : canonicalNames)
+            next = next.removeSliderPreset(canonical).getProject();
+        return Result.of(next);
     }
 
     /**
@@ -581,29 +849,53 @@ final class Project {
     }
 
     /**
-     * Adds a Custom Morph Target. The name is stored exactly as carried by the
-     * value, so trimming and the non-empty rule are the caller's; the duplicate
-     * check ignores surrounding whitespace like every lookup does. The value's
-     * Slider Preset names are adopted as given, so a caller that wants them
-     * resolved to catalog casing adds an empty target and then {@link
-     * #assignSliderPresets assigns}.
+     * Creates a Custom Morph Target and resolves its initial Slider Preset
+     * relationships as one atomic operation. Target-name validation and duplicate
+     * checking run before Slider Preset resolution.
+     *
+     * @param name              requested Custom Morph Target name
+     * @param sliderPresetNames initial Slider Preset assignments
+     * @return the next aggregate or the first diagnostic
+     */
+    Result createCustomMorphTarget(String name, List<String> sliderPresetNames) {
+        ProjectValueRules.Problem nameProblem = ProjectValueRules.validateCustomMorphTargetName(name).orElse(null);
+        if (nameProblem != null)
+            return Result.rejected(customMorphTargetNameDiagnostic(nameProblem.code(), nameProblem.message()));
+        String normalizedName = ProjectValueRules.normalizeCustomMorphTargetName(name);
+        Result added = addCustomMorphTarget(new CustomMorphTargetSnapshot(normalizedName, Collections.<String>emptyList()));
+        if (added.isRejected())
+            return added;
+        return added.getProject().assignSliderPresets(ReferrerKey.customMorphTarget(normalizedName), sliderPresetNames);
+    }
+
+    /**
+     * Validates and adds a Custom Morph Target. The name is trimmed and checked
+     * for non-empty and unique rules. The value's Slider Preset names are adopted
+     * as given, so a caller that wants them resolved to catalog casing uses
+     * {@link #createCustomMorphTarget(String, List)}.
      *
      * @param target complete value to add
-     * @return the next aggregate, or a duplicate-name diagnostic when another
-     * Custom Morph Target already has this name without regard to case
-     * @throws IllegalArgumentException when the value names a Slider Preset the
-     *                                  catalog lacks
+     * @return the next aggregate, or a diagnostic when the name is invalid or duplicate
+     * @throws IllegalArgumentException when the value names a Slider Preset the catalog lacks
      */
     Result addCustomMorphTarget(CustomMorphTargetSnapshot target) {
         Objects.requireNonNull(target, "target");
-        if (indexOfCustomMorphTarget(target.getName()) >= 0)
+        ProjectValueRules.Problem nameProblem = ProjectValueRules.validateCustomMorphTargetName(target.getName())
+                .orElse(null);
+        if (nameProblem != null)
+            return Result.rejected(customMorphTargetNameDiagnostic(nameProblem.code(), nameProblem.message()));
+        String normalizedName = ProjectValueRules.normalizeCustomMorphTargetName(target.getName());
+        if (indexOfCustomMorphTarget(normalizedName) >= 0)
             return Result.rejected(duplicateCustomMorphTargetName());
         Set<String> presetNames = new TreeSet<>(ASSIGNMENT_NAME_ORDER);
         for (SliderPresetSnapshot preset : sliderPresets)
             presetNames.add(preset.getName());
-        requireKnownPresets(presetNames, target.getSliderPresetNames(), "Custom Morph Target " + target.getName());
+        requireKnownPresets(presetNames, target.getSliderPresetNames(), "Custom Morph Target " + normalizedName);
+        CustomMorphTargetSnapshot normalized = normalizedName.equals(target.getName())
+                ? target
+                : new CustomMorphTargetSnapshot(normalizedName, target.getSliderPresetNames());
         List<CustomMorphTargetSnapshot> targets = new ArrayList<>(customMorphTargets);
-        targets.add(target);
+        targets.add(normalized);
         return Result.of(new Project(sliderPresets, sorted(targets, CUSTOM_MORPH_TARGET_NAME_ORDER),
                 npcMorphAssignments));
     }
@@ -613,31 +905,41 @@ final class Project {
      * there is no cascade.
      *
      * @param name existing logical Custom Morph Target name
-     * @return the next aggregate
-     * @throws IllegalArgumentException when no Custom Morph Target has that name
+     * @return the next aggregate, or a not-found diagnostic when no target has that name
      */
-    Project removeCustomMorphTarget(String name) {
-        int index = requireCustomMorphTarget(name);
+    Result removeCustomMorphTarget(String name) {
+        int index = indexOfCustomMorphTarget(name);
+        if (index < 0)
+            return Result.rejected(customMorphTargetNotFound());
         List<CustomMorphTargetSnapshot> targets = new ArrayList<>(customMorphTargets);
         targets.remove(index);
         // Removing an element keeps the remaining order, so no re-sort is needed.
-        return new Project(sliderPresets, Collections.unmodifiableList(targets), npcMorphAssignments);
+        return Result.of(new Project(sliderPresets, Collections.unmodifiableList(targets), npcMorphAssignments));
     }
 
     /**
-     * Removes several already-resolved Custom Morph Targets as one immutable fold. No intermediate aggregate is
-     * published, so a captured visible-set command cannot expose a partial deletion.
+     * Resolves and deduplicates case-insensitive Custom Morph Target names against
+     * this aggregate before removing all matched targets in one immutable fold.
      *
-     * @param names existing logical Custom Morph Target names
-     * @return the next aggregate, or this aggregate when the selection is empty
-     * @throws IllegalArgumentException when a name does not identify a Custom Morph Target
+     * @param names requested logical Custom Morph Target names
+     * @return the next aggregate, {@code this} when empty, or a diagnostic on null list or missing target
      */
-    Project removeCustomMorphTargets(List<String> names) {
-        Objects.requireNonNull(names, "names");
+    Result removeCustomMorphTargets(List<String> names) {
+        if (names == null)
+            return Result.rejected(customMorphTargetNameDiagnostic(
+                    ProjectDiagnosticCodes.CUSTOM_MORPH_TARGET_NAME_REQUIRED,
+                    "Filtered Custom Morph Target clearing requires an identity selection."));
+        Set<String> canonicalNames = new LinkedHashSet<>(names.size());
+        for (String name : names) {
+            int index = indexOfCustomMorphTarget(name);
+            if (index < 0)
+                return Result.rejected(customMorphTargetNotFound());
+            canonicalNames.add(customMorphTargets.get(index).getName());
+        }
         Project next = this;
-        for (String name : names)
-            next = next.removeCustomMorphTarget(Objects.requireNonNull(name, "name"));
-        return next;
+        for (String canonical : canonicalNames)
+            next = next.removeCustomMorphTarget(canonical).getProject();
+        return Result.of(next);
     }
 
     /**
@@ -652,47 +954,90 @@ final class Project {
     }
 
     /**
-     * Promotes one NPC Morph Assignment from copied source values. The stored value
-     * is an independent copy of the source. Its Slider Preset names are caller
-     * choices, so unlike {@link #addCustomMorphTarget} they are resolved through
-     * {@link #assignSliderPresets}: each is stored in the catalog's casing, repeats
-     * collapse, and an unknown name is diagnosed rather than thrown. The duplicate
-     * identity rule is checked first, so that diagnostic wins over a missing preset.
+     * Validates and adds one manually authored NPC Morph Assignment with no
+     * initial Slider Preset relationships.
+     *
+     * @param displayName optional display name; blank falls back to {@code Unnamed (<editorId>)}
+     * @param pluginName  source plugin or mod name
+     * @param editorId    NPC editor ID
+     * @param race        NPC race
+     * @param rawFormId   raw hexadecimal Form ID before normalization
+     * @return the next aggregate or the first diagnostic
+     */
+    Result createNpcMorphAssignment(String displayName, String pluginName, String editorId, String race,
+                                    String rawFormId) {
+        ProjectValueRules.AuthoredNpcValidation validation = ProjectValueRules.normalizeAuthoredNpc(
+                displayName, pluginName, editorId, race, rawFormId, Collections.<String>emptyList());
+        if (validation.problem() != null)
+            return Result.rejected(npcDiagnostic(validation.problem().code(), validation.problem().message()));
+        return addValidatedNpcMorphAssignment(validation.snapshot());
+    }
+
+    /**
+     * Validates, normalizes, and promotes one NPC Morph Assignment from copied
+     * source values. Field rules run before duplicate-identity checks, which run
+     * before Slider Preset resolution.
      *
      * @param source complete source value to copy
-     * @return the next aggregate, a duplicate-identity diagnostic when an NPC Morph
-     * Assignment already has this identity, or the first not-found
-     * diagnostic for a Slider Preset the catalog lacks
+     * @return the next aggregate or the first diagnostic
      */
     Result addNpcMorphAssignment(NpcMorphAssignmentSnapshot source) {
-        Objects.requireNonNull(source, "source");
-        NpcMorphAssignmentIdentity identity = identityOf(source);
+        if (source == null)
+            return Result.rejected(new ProjectDiagnostic(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED,
+                    DiagnosticSeverity.ERROR, NPC_MORPH_ASSIGNMENT_LOCATION,
+                    "Adding an NPC requires copied source values."));
+        ProjectValueRules.AuthoredNpcValidation validation = ProjectValueRules.normalizeAuthoredNpc(
+                source.getDisplayName(), source.getPluginName(), source.getEditorId(),
+                source.getRace(), source.getFormId(), source.getSliderPresetNames());
+        if (validation.problem() != null)
+            return Result.rejected(npcDiagnostic(validation.problem().code(), validation.problem().message()));
+        return addValidatedNpcMorphAssignment(validation.snapshot());
+    }
+
+    /**
+     * Inserts an already field-validated and normalized NPC Morph Assignment after
+     * checking identity uniqueness and resolving its Slider Preset names.
+     */
+    private Result addValidatedNpcMorphAssignment(NpcMorphAssignmentSnapshot normalized) {
+        NpcMorphAssignmentIdentity identity = identityOf(normalized);
         if (indexOfNpcMorphAssignment(identity) >= 0)
             return Result.rejected(duplicateNpcMorphAssignmentIdentity(
                     "An NPC Morph Assignment with this plugin name and editor ID already exists."));
         List<NpcMorphAssignmentSnapshot> npcs = new ArrayList<>(npcMorphAssignments);
-        npcs.add(NPC_MORPH_ASSIGNMENT_REFERRER.copyWithNames(source, Collections.<String>emptyList()));
+        npcs.add(NPC_MORPH_ASSIGNMENT_REFERRER.copyWithNames(normalized, Collections.<String>emptyList()));
         Project added = new Project(sliderPresets, customMorphTargets,
                 sorted(npcs, NPC_MORPH_ASSIGNMENT_IDENTITY_ORDER));
-        return added.assignSliderPresets(ReferrerKey.npcMorphAssignment(identity), source.getSliderPresetNames());
+        return added.assignSliderPresets(ReferrerKey.npcMorphAssignment(identity), normalized.getSliderPresetNames());
     }
 
     /**
-     * Promotes several NPC Morph Assignments as one fold over {@link
-     * #addNpcMorphAssignment}. A source whose identity the Project already holds
-     * is skipped, because a filtered selection may include NPCs promoted earlier;
-     * an identity repeated within the batch, or a member naming a Slider Preset
-     * the catalog lacks, rejects the whole batch with that one diagnostic and
-     * nothing is applied. The batch is a no-op exactly when nothing new was added.
+     * Validates and normalizes every source row's NPC fields first, then skips
+     * identities already present in this aggregate, rejects identities repeated
+     * within the batch, and resolves Slider Presets on newly added rows as one
+     * atomic fold.
      *
      * @param sources caller-filtered source values, in any order
      * @return the next aggregate, {@code this} when every member was already
      * present, or the first diagnostic
      */
     Result addNpcMorphAssignments(List<NpcMorphAssignmentSnapshot> sources) {
-        Objects.requireNonNull(sources, "sources");
-        Project next = this;
+        if (sources == null)
+            return Result.rejected(npcDiagnostic(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED,
+                    "Filtered NPC promotion requires copied source values."));
+        List<NpcMorphAssignmentSnapshot> normalizedSources = new ArrayList<>(sources.size());
         for (NpcMorphAssignmentSnapshot source : sources) {
+            if (source == null)
+                return Result.rejected(npcDiagnostic(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED,
+                        "Filtered NPC promotion requires copied source values."));
+            ProjectValueRules.AuthoredNpcValidation validation = ProjectValueRules.normalizeAuthoredNpc(
+                    source.getDisplayName(), source.getPluginName(), source.getEditorId(),
+                    source.getRace(), source.getFormId(), source.getSliderPresetNames());
+            if (validation.problem() != null)
+                return Result.rejected(npcDiagnostic(validation.problem().code(), validation.problem().message()));
+            normalizedSources.add(validation.snapshot());
+        }
+        Project next = this;
+        for (NpcMorphAssignmentSnapshot source : normalizedSources) {
             NpcMorphAssignmentIdentity identity = identityOf(source);
             if (indexOfNpcMorphAssignment(identity) >= 0)
                 continue;
@@ -701,7 +1046,7 @@ final class Project {
             if (next.indexOfNpcMorphAssignment(identity) >= 0)
                 return Result.rejected(duplicateNpcMorphAssignmentIdentity(
                         "A filtered NPC batch contains duplicate plugin-name/editor-ID identity."));
-            Result step = next.addNpcMorphAssignment(source);
+            Result step = next.addValidatedNpcMorphAssignment(source);
             if (step.isRejected())
                 return step;
             next = step.getProject();
@@ -710,11 +1055,12 @@ final class Project {
     }
 
     /**
-     * Classifies normalized NPCs against the current identities and Slider Preset
-     * catalog, then builds one sorted immutable aggregate from every accepted row.
-     * Rejected rows do not reserve an identity, so a later valid row can use it.
+     * Validates, normalizes, and classifies each NPC source row against the
+     * current identities and Slider Preset catalog, then builds one sorted
+     * immutable aggregate from every accepted row. Rejected rows do not reserve an
+     * identity, so a later valid row can use it.
      *
-     * @param sources field-validated NPC values in request order
+     * @param sources caller-selected NPC source rows in request order
      * @return one result per source and the aggregate after accepted rows
      */
     NpcPromotion promoteNpcMorphAssignments(List<NpcMorphAssignmentSnapshot> sources) {
@@ -728,7 +1074,16 @@ final class Project {
 
         List<NpcMorphAssignmentSnapshot> accepted = new ArrayList<>();
         List<Optional<ProjectDiagnostic>> diagnostics = new ArrayList<>(sources.size());
-        for (NpcMorphAssignmentSnapshot source : sources) {
+        for (NpcMorphAssignmentSnapshot raw : sources) {
+            ProjectValueRules.AuthoredNpcValidation validation = ProjectValueRules.normalizeAuthoredNpc(
+                    raw.getDisplayName(), raw.getPluginName(), raw.getEditorId(),
+                    raw.getRace(), raw.getFormId(), raw.getSliderPresetNames());
+            if (validation.problem() != null) {
+                diagnostics.add(Optional.of(npcDiagnostic(
+                        validation.problem().code(), validation.problem().message())));
+                continue;
+            }
+            NpcMorphAssignmentSnapshot source = validation.snapshot();
             NpcMorphAssignmentIdentity identity = identityOf(source);
             if (identities.contains(identity)) {
                 diagnostics.add(Optional.of(duplicateNpcMorphAssignmentIdentity(
@@ -777,28 +1132,30 @@ final class Project {
      * so there is no cascade.
      *
      * @param identity existing identity
-     * @return the next aggregate
-     * @throws IllegalArgumentException when no NPC Morph Assignment has that identity
+     * @return the next aggregate, or a not-found diagnostic when no assignment has that identity
      */
-    Project removeNpcMorphAssignment(NpcMorphAssignmentIdentity identity) {
-        int index = requireNpcMorphAssignment(identity);
+    Result removeNpcMorphAssignment(NpcMorphAssignmentIdentity identity) {
+        int index = indexOfNpcMorphAssignment(identity);
+        if (index < 0)
+            return Result.rejected(npcMorphAssignmentNotFound());
         List<NpcMorphAssignmentSnapshot> npcs = new ArrayList<>(npcMorphAssignments);
         npcs.remove(index);
         // Removing an element keeps the remaining order, so no re-sort is needed.
-        return new Project(sliderPresets, customMorphTargets, Collections.unmodifiableList(npcs));
+        return Result.of(new Project(sliderPresets, customMorphTargets, Collections.unmodifiableList(npcs)));
     }
 
     /**
      * Removes every NPC Morph Assignment whose identity is in a caller-filtered
      * selection. The selection is a set to subtract rather than a lookup, so an
-     * identity that names nothing, or is repeated, is harmless; this is why, unlike
-     * {@link #removeNpcMorphAssignment}, it does not throw.
+     * identity that names nothing, or is repeated, is harmless.
      *
      * @param identities caller-selected identities
-     * @return the next aggregate, or {@code this} when no identity matched
+     * @return the next aggregate, {@code this} when no identity matched, or a diagnostic when null
      */
-    Project removeNpcMorphAssignments(List<NpcMorphAssignmentIdentity> identities) {
-        Objects.requireNonNull(identities, "identities");
+    Result removeNpcMorphAssignments(List<NpcMorphAssignmentIdentity> identities) {
+        if (identities == null)
+            return Result.rejected(npcDiagnostic(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED,
+                    "Filtered NPC removal requires an identity selection."));
         Set<NpcMorphAssignmentIdentity> selected = new HashSet<>(identities);
         List<NpcMorphAssignmentSnapshot> remaining = new ArrayList<>(npcMorphAssignments.size());
         for (NpcMorphAssignmentSnapshot npc : npcMorphAssignments) {
@@ -806,9 +1163,9 @@ final class Project {
                 remaining.add(npc);
         }
         if (remaining.size() == npcMorphAssignments.size())
-            return this;
+            return Result.of(this);
         // Filtering keeps the remaining order, so no re-sort is needed.
-        return new Project(sliderPresets, customMorphTargets, Collections.unmodifiableList(remaining));
+        return Result.of(new Project(sliderPresets, customMorphTargets, Collections.unmodifiableList(remaining)));
     }
 
     /**
@@ -823,22 +1180,39 @@ final class Project {
     }
 
     /**
+     * Clears every Slider Preset assignment from the selected NPC Morph
+     * Assignments as one atomic edit; any missing identity rejects the whole
+     * selection before anything changes.
+     *
+     * @param identities caller-selected NPC identities
+     * @return the next aggregate, {@code this} when none had assignments, or the first diagnostic
+     */
+    Result clearNpcSliderPresetAssignments(List<NpcMorphAssignmentIdentity> identities) {
+        if (identities == null)
+            return Result.rejected(npcDiagnostic(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED,
+                    "Filtered assignment clearing requires an NPC identity selection."));
+        List<ReferrerKey> keys = new ArrayList<>(identities.size());
+        for (NpcMorphAssignmentIdentity identity : identities)
+            keys.add(ReferrerKey.npcMorphAssignment(identity));
+        return clearSliderPresetAssignments(keys);
+    }
+
+    /**
      * Assigns one Slider Preset to each NPC Morph Assignment that has none, from
      * explicit caller decisions, as one fold over {@link #assignSliderPreset}. Every
      * choice is checked in order (repeated identity, then unknown NPC, then unknown
      * Slider Preset) and the first problem rejects the whole batch with that one
      * diagnostic; the Slider Preset of a choice for an occupied NPC is still
-     * validated even though the NPC keeps its assignments. Unlike the single-NPC
-     * operations, an unknown NPC here is diagnosed rather than thrown, because the
-     * choices are a caller-owned batch of references and the session cannot look
-     * them up without repeating this order.
+     * validated even though the NPC keeps its assignments.
      *
      * @param choices caller-owned identity/Slider Preset decisions
      * @return the next aggregate, {@code this} when every chosen NPC was occupied,
      * or the first diagnostic
      */
     Result fillEmptyNpcMorphAssignments(List<NpcSliderPresetChoice> choices) {
-        Objects.requireNonNull(choices, "choices");
+        if (choices == null)
+            return Result.rejected(npcDiagnostic(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED,
+                    "Fill-empty requires explicit NPC and Slider Preset choices."));
         Set<NpcMorphAssignmentIdentity> decided = new HashSet<>();
         Project next = this;
         for (NpcSliderPresetChoice choice : choices) {
@@ -868,44 +1242,42 @@ final class Project {
      * Assigns one Slider Preset to a referrer. The requested name is resolved to
      * the catalog's display casing before it is stored, so a referrer never holds
      * a casing the catalog does not, and a name already assigned in any casing is
-     * a no-op.
+     * a no-op. A missing referrer is diagnosed before an unknown Slider Preset.
      *
-     * @param key              referrer the caller has already looked up
+     * @param key              referrer to update
      * @param sliderPresetName requested Slider Preset name, optionally surrounded
      *                         by whitespace; null resolves to nothing
      * @return the next aggregate, {@code this} when the name was already assigned,
-     * or a not-found diagnostic when no Slider Preset has that name
-     * @throws IllegalArgumentException when the key names no referrer
+     * or a not-found diagnostic when the referrer or Slider Preset is absent
      */
     Result assignSliderPreset(ReferrerKey key, String sliderPresetName) {
-        // Checked before the preset so a missing referrer always throws, even when
-        // the preset is unknown too; the referrer is the caller's lookup, the
-        // preset is the modder's choice.
-        requireReferrer(key);
+        Result checked = checkReferrer(key);
+        if (checked.isRejected())
+            return checked;
         int index = indexOfSliderPreset(sliderPresetName);
         if (index < 0)
             return Result.rejected(sliderPresetNotFound());
-        return Result.of(rewriteReferrer(key, withName(sliderPresets.get(index).getName())));
+        return rewriteReferrer(key, withName(sliderPresets.get(index).getName()));
     }
 
     /**
      * Assigns several Slider Presets to a referrer as one fold over {@link
-     * #assignSliderPreset}: the first unknown name rejects the whole batch with
-     * that one diagnostic and nothing is applied, and the batch is a no-op exactly
-     * when every member was already assigned.
+     * #assignSliderPreset}: a missing referrer rejects first, a null list or
+     * unknown name rejects the whole batch with {@code SLIDER_PRESET_NOT_FOUND},
+     * and the batch is a no-op exactly when every member was already assigned.
      *
-     * @param key               referrer the caller has already looked up
+     * @param key               referrer to update
      * @param sliderPresetNames requested Slider Preset names; duplicates within the
      *                          batch are harmless
      * @return the next aggregate, {@code this} when nothing new was assigned, or
      * the first not-found diagnostic
-     * @throws IllegalArgumentException when the key names no referrer
      */
     Result assignSliderPresets(ReferrerKey key, List<String> sliderPresetNames) {
-        Objects.requireNonNull(sliderPresetNames, "sliderPresetNames");
-        // Checked up front so an empty batch still fails loudly on a referrer the
-        // caller never looked up.
-        requireReferrer(key);
+        Result checked = checkReferrer(key);
+        if (checked.isRejected())
+            return checked;
+        if (sliderPresetNames == null)
+            return Result.rejected(sliderPresetNotFound());
         Project next = this;
         for (String sliderPresetName : sliderPresetNames) {
             Result step = next.assignSliderPreset(key, sliderPresetName);
@@ -918,16 +1290,14 @@ final class Project {
 
     /**
      * Removes one Slider Preset assignment from a referrer without regard to case.
-     * Unlike catalog removal there is no cascade and no rule to violate, so an
-     * unknown or absent name is simply a no-op.
+     * An unknown or absent preset name is a no-op; a missing referrer is diagnosed.
      *
-     * @param key              referrer the caller has already looked up
+     * @param key              referrer to update
      * @param sliderPresetName assigned name, optionally surrounded by whitespace;
      *                         null matches nothing
-     * @return the next aggregate, or {@code this} when the name was not assigned
-     * @throws IllegalArgumentException when the key names no referrer
+     * @return the next aggregate, {@code this} when the name was not assigned, or a not-found diagnostic
      */
-    Project unassignSliderPreset(ReferrerKey key, String sliderPresetName) {
+    Result unassignSliderPreset(ReferrerKey key, String sliderPresetName) {
         String normalizedName = sliderPresetName == null ? "" : sliderPresetName.trim();
         return rewriteReferrer(key, withoutName(normalizedName));
     }
@@ -935,30 +1305,31 @@ final class Project {
     /**
      * Removes every Slider Preset assignment from a referrer.
      *
-     * @param key referrer the caller has already looked up
-     * @return the next aggregate, or {@code this} when it had no assignments
-     * @throws IllegalArgumentException when the key names no referrer
+     * @param key referrer to update
+     * @return the next aggregate, {@code this} when it had no assignments, or a not-found diagnostic
      */
-    Project clearSliderPresetAssignments(ReferrerKey key) {
+    Result clearSliderPresetAssignments(ReferrerKey key) {
         return rewriteReferrer(key, clearedNames());
     }
 
     /**
      * Removes every Slider Preset assignment from several referrers as one fold
      * over {@link #clearSliderPresetAssignments(ReferrerKey)}. A repeated key is
-     * harmless; a key naming no referrer throws, and because the aggregate is
-     * immutable nothing partial is observable when it does.
+     * harmless; any key naming no referrer rejects the whole batch.
      *
-     * @param keys referrers the caller has already looked up
-     * @return the next aggregate, or {@code this} when none had assignments
-     * @throws IllegalArgumentException when a key names no referrer
+     * @param keys referrers to clear
+     * @return the next aggregate, {@code this} when none had assignments, or the first not-found diagnostic
      */
-    Project clearSliderPresetAssignments(List<ReferrerKey> keys) {
+    Result clearSliderPresetAssignments(List<ReferrerKey> keys) {
         Objects.requireNonNull(keys, "keys");
         Project next = this;
-        for (ReferrerKey key : keys)
-            next = next.clearSliderPresetAssignments(key);
-        return next;
+        for (ReferrerKey key : keys) {
+            Result step = next.clearSliderPresetAssignments(key);
+            if (step.isRejected())
+                return step;
+            next = step.getProject();
+        }
+        return Result.of(next);
     }
 
     /**
@@ -967,33 +1338,32 @@ final class Project {
      * referrer kind, so assign, unassign, and clear behave identically for both.
      * Only the keyed collection is copied, and only when the value changed; its
      * order is by name or identity, which a rewrite never touches.
-     *
-     * @throws IllegalArgumentException when the key names no referrer
      */
-    private Project rewriteReferrer(ReferrerKey key, Function<List<String>, List<String>> rewriteNames) {
+    private Result rewriteReferrer(ReferrerKey key, Function<List<String>, List<String>> rewriteNames) {
         Objects.requireNonNull(key, "key");
-        if (key.customMorphTargetName != null) {
-            int index = requireCustomMorphTarget(key.customMorphTargetName);
+        if (key.kind == ReferrerKey.Kind.CUSTOM_MORPH_TARGET) {
+            int index = indexOfCustomMorphTarget(key.customMorphTargetName);
+            if (index < 0)
+                return Result.rejected(customMorphTargetNotFound());
             List<CustomMorphTargetSnapshot> targets = CUSTOM_MORPH_TARGET_REFERRER.rewriteAt(customMorphTargets,
                     index, rewriteNames);
-            return targets == customMorphTargets ? this : new Project(sliderPresets, targets, npcMorphAssignments);
+            return Result.of(targets == customMorphTargets ? this : new Project(sliderPresets, targets,
+                    npcMorphAssignments));
         }
-        int index = requireNpcMorphAssignment(key.npcMorphAssignmentIdentity);
+        int index = indexOfNpcMorphAssignment(key.npcMorphAssignmentIdentity);
+        if (index < 0)
+            return Result.rejected(npcMorphAssignmentNotFound());
         List<NpcMorphAssignmentSnapshot> npcs = NPC_MORPH_ASSIGNMENT_REFERRER.rewriteAt(npcMorphAssignments, index,
                 rewriteNames);
-        return npcs == npcMorphAssignments ? this : new Project(sliderPresets, customMorphTargets, npcs);
+        return Result.of(npcs == npcMorphAssignments ? this : new Project(sliderPresets, customMorphTargets, npcs));
     }
 
     /**
-     * Locates the referrer a key identifies without changing it, by applying the
-     * identity rewrite: {@link #rewriteReferrer} still resolves the key (and throws
-     * when it names nothing) but returns {@code this} because no names changed, so
-     * the kind branch is not repeated here.
-     *
-     * @throws IllegalArgumentException when the key names no referrer
+     * Verifies that the referrer named by a key exists without changing anything,
+     * reusing {@link #rewriteReferrer} so the kind branch is never duplicated.
      */
-    private void requireReferrer(ReferrerKey key) {
-        rewriteReferrer(key, names -> names);
+    private Result checkReferrer(ReferrerKey key) {
+        return rewriteReferrer(key, names -> names);
     }
 
     /**
@@ -1024,7 +1394,7 @@ final class Project {
     }
 
     /**
-     * Locates a Slider Preset the caller has already looked up.
+     * Locates a Slider Preset for low-level replacement callers that already hold an existing preset identity.
      *
      * @throws IllegalArgumentException when no Slider Preset has that name
      */
@@ -1052,18 +1422,6 @@ final class Project {
     }
 
     /**
-     * Locates a Custom Morph Target the caller has already looked up.
-     *
-     * @throws IllegalArgumentException when no Custom Morph Target has that name
-     */
-    private int requireCustomMorphTarget(String name) {
-        int index = indexOfCustomMorphTarget(name);
-        if (index < 0)
-            throw new IllegalArgumentException("No Custom Morph Target is named: " + name);
-        return index;
-    }
-
-    /**
      * Locates an NPC Morph Assignment by its complete case-insensitive identity.
      *
      * @return the collection index, or -1 when absent or when identity is null
@@ -1076,19 +1434,6 @@ final class Project {
                 return index;
         }
         return -1;
-    }
-
-    /**
-     * Locates an NPC Morph Assignment the caller has already looked up.
-     *
-     * @throws IllegalArgumentException when no NPC Morph Assignment has that identity
-     */
-    private int requireNpcMorphAssignment(NpcMorphAssignmentIdentity identity) {
-        int index = indexOfNpcMorphAssignment(identity);
-        if (index < 0)
-            throw new IllegalArgumentException("No NPC Morph Assignment has the identity: "
-                    + (identity == null ? null : identity.getPluginName() + "/" + identity.getEditorId()));
-        return index;
     }
 
     /**
@@ -1150,35 +1495,47 @@ final class Project {
      * Identifies one value that references Slider Presets by name: a Custom Morph
      * Target by its case-insensitive name, or an NPC Morph Assignment by its
      * identity. Relationship operations take a key rather than a value so they
-     * are written once for both referencing kinds. A key does not promise the
-     * referrer exists; operations throw when it does not, because the session
-     * looks up before it delegates.
+     * are written once for both referencing kinds. Key values may be {@code null}
+     * so absent or omitted targets produce the kind's {@code *_NOT_FOUND}
+     * diagnostic directly from {@link Project}.
      */
     static final class ReferrerKey {
-        /**
-         * Exactly one of the two fields is non-null.
-         */
+        private enum Kind {
+            CUSTOM_MORPH_TARGET,
+            NPC_MORPH_ASSIGNMENT
+        }
+
+        private final Kind kind;
         private final String customMorphTargetName;
         private final NpcMorphAssignmentIdentity npcMorphAssignmentIdentity;
 
-        private ReferrerKey(String customMorphTargetName, NpcMorphAssignmentIdentity npcMorphAssignmentIdentity) {
+        private ReferrerKey(Kind kind, String customMorphTargetName,
+                            NpcMorphAssignmentIdentity npcMorphAssignmentIdentity) {
+            this.kind = kind;
             this.customMorphTargetName = customMorphTargetName;
             this.npcMorphAssignmentIdentity = npcMorphAssignmentIdentity;
         }
 
         /**
          * Keys a Custom Morph Target by its logical name, compared without regard to
-         * case or surrounding whitespace.
+         * case or surrounding whitespace; {@code null} matches no target.
+         *
+         * @param name requested target name, or {@code null}
+         * @return a Custom Morph Target referrer key
          */
         static ReferrerKey customMorphTarget(String name) {
-            return new ReferrerKey(Objects.requireNonNull(name, "name"), null);
+            return new ReferrerKey(Kind.CUSTOM_MORPH_TARGET, name, null);
         }
 
         /**
-         * Keys an NPC Morph Assignment by its complete case-insensitive identity.
+         * Keys an NPC Morph Assignment by its complete case-insensitive identity;
+         * {@code null} matches no assignment.
+         *
+         * @param identity requested NPC identity, or {@code null}
+         * @return an NPC Morph Assignment referrer key
          */
         static ReferrerKey npcMorphAssignment(NpcMorphAssignmentIdentity identity) {
-            return new ReferrerKey(null, Objects.requireNonNull(identity, "identity"));
+            return new ReferrerKey(Kind.NPC_MORPH_ASSIGNMENT, null, identity);
         }
     }
 

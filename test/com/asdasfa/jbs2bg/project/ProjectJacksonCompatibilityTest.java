@@ -473,6 +473,94 @@ final class ProjectJacksonCompatibilityTest {
     }
 
     /**
+     * Persisted blank slider-choice names report SLIDER_CHOICE_NAME_REQUIRED at the
+     * exact choice name pointer, matching session edit diagnostics.
+     */
+    @Test
+    void rejectsPersistedBlankSliderChoiceNameWithChoiceNameRequiredCode() throws Exception {
+        Path source = temporaryDirectory.resolve("blank-choice-name.jbs2bg");
+        Files.writeString(source,
+                "{\"SliderPresets\":{\"Alpha\":{\"isUUNP\":false,\"SetSliders\":[{"
+                        + "\"name\":\"   \",\"enabled\":true,\"valueSmall\":0,\"valueBig\":1,"
+                        + "\"pctMin\":0,\"pctMax\":100}]}},"
+                        + "\"CustomMorphTargets\":{},\"MorphedNPCs\":{}}");
+
+        ProjectJacksonAdapter.ProjectFormatException failure = assertThrows(
+                ProjectJacksonAdapter.ProjectFormatException.class,
+                () -> ProjectJacksonAdapter.read(source, settings.snapshot()));
+
+        assertEquals(ProjectDiagnosticCodes.SLIDER_CHOICE_NAME_REQUIRED, failure.code());
+        assertEquals("/SliderPresets/Alpha/SetSliders/0/name", failure.path());
+    }
+
+    /**
+     * Persisted NPC Morph Assignments enforce the shared field rules before Form ID
+     * normalization and report failures at their exact child JSON pointer.
+     */
+    @Test
+    void rejectsInvalidPersistedNpcFieldsAtExactMemberPointer() throws Exception {
+        List<String[]> samples = List.of(
+                new String[]{"\"Mod\":\"   \"", ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED, "/Mod"},
+                new String[]{"\"EditorId\":\"   \"", ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED, "/EditorId"},
+                new String[]{"\"Race\":\"   \"", ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED, "/Race"},
+                new String[]{"\"FormId\":\"   \"", ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED, "/FormId"},
+                new String[]{"\"Mod\":\"Skyrim|Bad.esm\"", ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_PLUGIN_INVALID, "/Mod"},
+                new String[]{"\"Mod\":\"Skyrim=Bad.esm\"", ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_PLUGIN_INVALID, "/Mod"},
+                new String[]{"\"Mod\":\"Skyrim\\u0007.esm\"", ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_PLUGIN_INVALID, "/Mod"},
+                new String[]{"\"FormId\":\"ZZ000001\"", ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_FORM_ID_INVALID, "/FormId"},
+                new String[]{"\"FormId\":\"not-hex\"", ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_FORM_ID_INVALID, "/FormId"},
+                new String[]{"\"FormId\":\"00000A2C94\"", ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_FORM_ID_INVALID, "/FormId"});
+        String template = "{\"SliderPresets\":{},\"CustomMorphTargets\":{},\"MorphedNPCs\":{"
+                + "\"Lydia\":{\"Mod\":\"Skyrim.esm\",\"EditorId\":\"HousecarlWhiterun\","
+                + "\"Race\":\"NordRace\",\"FormId\":\"000A2C94\",\"SliderPresets\":[]}}}";
+
+        for (int index = 0; index < samples.size(); index++) {
+            String[] sample = samples.get(index);
+            String fieldName = sample[0].substring(0, sample[0].indexOf(':'));
+            String originalField = switch (fieldName) {
+                case "\"Mod\"" -> "\"Mod\":\"Skyrim.esm\"";
+                case "\"EditorId\"" -> "\"EditorId\":\"HousecarlWhiterun\"";
+                case "\"Race\"" -> "\"Race\":\"NordRace\"";
+                case "\"FormId\"" -> "\"FormId\":\"000A2C94\"";
+                default -> throw new AssertionError(fieldName);
+            };
+            Path source = temporaryDirectory.resolve("invalid-npc-" + index + ".jbs2bg");
+            Files.writeString(source, template.replace(originalField, sample[0]));
+
+            ProjectJacksonAdapter.ProjectFormatException failure = assertThrows(
+                    ProjectJacksonAdapter.ProjectFormatException.class,
+                    () -> ProjectJacksonAdapter.read(source, settings.snapshot()));
+
+            assertEquals(sample[1], failure.code());
+            assertEquals("/MorphedNPCs/Lydia" + sample[2], failure.path());
+        }
+    }
+
+    /**
+     * Reading trims Mod, EditorId, and Race, normalizes FormId, preserves persisted
+     * displayName verbatim, and exposes the already-validated Project directly.
+     */
+    @Test
+    void readTrimsNpcIdentityFieldsPreservesDisplayNameVerbatimAndReturnsValidatedProject() throws Exception {
+        Path source = temporaryDirectory.resolve("trimmed-npc-open.jbs2bg");
+        Files.writeString(source,
+                "{\"SliderPresets\":{},\"CustomMorphTargets\":{},\"MorphedNPCs\":{"
+                        + "\"  Lydia  \":{\"Mod\":\" Skyrim.esm \",\"EditorId\":\" HousecarlWhiterun \","
+                        + "\"Race\":\" NordRace \",\"FormId\":\" 000A2C94 \",\"SliderPresets\":[]}}}");
+
+        ProjectJacksonAdapter.Candidate candidate = ProjectJacksonAdapter.read(source, settings.snapshot());
+
+        assertEquals(1, candidate.project().getNpcMorphAssignments().size());
+        NpcMorphAssignmentSnapshot npc = candidate.project().getNpcMorphAssignments().getFirst();
+        assertEquals("  Lydia  ", npc.getDisplayName());
+        assertEquals("Skyrim.esm", npc.getPluginName());
+        assertEquals("HousecarlWhiterun", npc.getEditorId());
+        assertEquals("NordRace", npc.getRace());
+        assertEquals("A2C94", npc.getFormId());
+        assertEquals(candidate.project().getNpcMorphAssignments(), candidate.snapshot().getNpcMorphAssignments());
+    }
+
+    /**
      * Project integer tokens retain exact Integer.parseInt syntax and signed bounds.
      */
     @Test
