@@ -20,7 +20,10 @@ import com.asdasfa.jbs2bg.testing.ManualExecutor;
 import com.asdasfa.jbs2bg.workbench.AreaLoader;
 import com.asdasfa.jbs2bg.workbench.AreaPanes;
 import com.asdasfa.jbs2bg.workbench.AreaTest;
+import com.asdasfa.jbs2bg.workbench.ModuleTest;
 import com.asdasfa.jbs2bg.workbench.NpcPortraitViewer;
+import com.asdasfa.jbs2bg.workbench.WorkbenchContext;
+import com.asdasfa.jbs2bg.workbench.WorkbenchFeature;
 import com.asdasfa.jbs2bg.workbench.WorkbenchFeedback;
 import com.asdasfa.jbs2bg.workbench.WorkbenchNavigation;
 import com.asdasfa.jbs2bg.workbench.WorkbenchNavigation.Landmark;
@@ -350,8 +353,9 @@ class NpcDatabaseAreaTest extends AreaTest<NpcDatabaseArea> {
     }
 
     /**
-     * Add asks the shell to re-render the Project and lets it show the Project diagnostics, Add All keeps them in its
-     * own report, and Back to Morphs hands the promoted assignment to the shell; the Area reaches no other Area.
+     * Add and Add All drive the shared pipeline's Project chrome with their declarative diagnostics scopes (OWNER_AREA
+     * for single promotion, OWNER_EXCLUSIVE for bulk promotion), and Back to Morphs hands the promoted assignment to
+     * the shell; the Area reaches no other Area and calls no shell Project-changed escape hatch.
      */
     @Test
     void promotionAndReturnGoThroughTheShellPort() throws Exception {
@@ -363,24 +367,74 @@ class NpcDatabaseAreaTest extends AreaTest<NpcDatabaseArea> {
             host();
             hosted().<Button>node("importNpcSourcesButton").fire();
             hosted().<TableView<NPC>>node("npcCatalogTable").getSelectionModel().selectFirst();
+            assertTrue(hosted().chromeRenders().isEmpty());
             int before = shell.requests().size();
 
             hosted().<Button>node("addNpcToProjectButton").fire();
 
-            assertEquals(List.of("projectChanged(ownsDiagnostics=false)",
-                    "publishFeedback(Added Amber to the Project.)"),
+            long afterSingle = hosted().flow().frame().sequence();
+            assertEquals(List.of(new ModuleTest.ChromeRender(afterSingle, WorkbenchFeature.DiagnosticsScope.OWNER_AREA)),
+                    hosted().chromeRenders());
+            assertEquals(List.of("publishFeedback(Added Amber to the Project.)"),
                     shell.requests().subList(before, shell.requests().size()));
             int bulk = shell.requests().size();
 
             hosted().<Button>node("addAllNpcsToProjectButton").fire();
 
-            assertEquals("projectChanged(ownsDiagnostics=true)", shell.requests().get(bulk));
+            long afterBulk = hosted().flow().frame().sequence();
+            assertEquals(List.of(
+                    new ModuleTest.ChromeRender(afterSingle, WorkbenchFeature.DiagnosticsScope.OWNER_AREA),
+                    new ModuleTest.ChromeRender(afterBulk, WorkbenchFeature.DiagnosticsScope.OWNER_EXCLUSIVE)),
+                    hosted().chromeRenders());
             assertEquals(2, hosted().flow().frame().snapshot().getNpcMorphAssignments().size());
+            assertTrue(shell.requests().get(bulk).startsWith("publishFeedback("));
             int back = shell.requests().size();
 
             hosted().<Button>node("backToMorphsButton").fire();
 
             assertEquals(List.of("returnToMorphs(Beta01)"), shell.requests().subList(back, shell.requests().size()));
+        });
+    }
+
+    /**
+     * Empty Add and Add All dispatches skip the Project chrome while still publishing Area feedback, and
+     * {@code renderContext()} keeps the narrowed context and controls in parity with live job state.
+     */
+    @Test
+    void emptyPromotionsSkipProjectChromeAndRenderContextTracksLiveJobState() throws Exception {
+        ManualExecutor worker = new ManualExecutor();
+        JobCoordinator jobs = new JobCoordinator(worker, Runnable::run,
+                Clock.fixed(Instant.parse("2026-09-01T20:00:00Z"), ZoneOffset.UTC),
+                (delay, action) -> () -> {
+                    // This test settles the queued job immediately after verifying busy context parity.
+                }, failure -> {
+            throw new AssertionError("Unexpected coordinator callback failure", failure);
+        });
+        Path source = temporaryDirectory.resolve("parity-npcs.txt");
+        Files.writeString(source, "Skyrim.esm | Amber | Amber01 | NordRace | 00012345\n");
+        platform.respondNpcSourcesWith(Optional.of(List.of(source)));
+        FxTestToolkit.runOnFxThread(() -> {
+            NpcDatabaseArea area = host(jobs).module();
+            assertEquals(new WorkbenchContext(false, false, true), hosted().context());
+
+            area.dispatch(new NpcDatabaseFeature.AddSelected());
+            area.dispatch(new NpcDatabaseFeature.AddAllVisible());
+
+            assertTrue(hosted().chromeRenders().isEmpty());
+            assertEquals(List.of(
+                    "publishFeedback(Select an NPC Database entry to add.)",
+                    "publishFeedback(No visible NPC Database entries to add.)"), shell.requests());
+
+            Button importButton = hosted().node("importNpcSourcesButton");
+            importButton.fire();
+            hosted().renderContext();
+            assertEquals(new WorkbenchContext(false, true, true), hosted().context());
+            assertTrue(importButton.isDisabled());
+
+            worker.runNext();
+            hosted().renderContext();
+            assertEquals(new WorkbenchContext(false, false, true), hosted().context());
+            assertFalse(importButton.isDisabled());
         });
     }
 

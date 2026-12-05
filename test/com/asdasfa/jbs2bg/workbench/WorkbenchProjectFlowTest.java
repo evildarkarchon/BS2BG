@@ -27,6 +27,7 @@ import com.asdasfa.jbs2bg.data.Settings;
 import com.asdasfa.jbs2bg.data.Settings.DefaultSliderValue;
 import com.asdasfa.jbs2bg.data.SettingsTestSupport;
 import com.asdasfa.jbs2bg.project.ChangedOutcome;
+import com.asdasfa.jbs2bg.project.NpcMorphAssignmentSnapshot;
 import com.asdasfa.jbs2bg.project.ProjectDiagnosticCodes;
 import com.asdasfa.jbs2bg.project.ProjectLifecycleStatus;
 import com.asdasfa.jbs2bg.project.ProjectOutcome;
@@ -905,6 +906,166 @@ class WorkbenchProjectFlowTest {
         assertTrue(flow.frame().closed());
         assertEquals(JobCoordinator.Lifecycle.COMPLETED,
                 jobs.frame().attempt().orElseThrow().lifecycle());
+    }
+
+    /**
+     * Replacement generation starts at 1 on initial New, advances only on synchronous New (clean and confirmed discard)
+     * and successful Open (clean and recovered with warnings), and stays unchanged on edits, NPC promotions, Settings
+     * refreshes, Save/Save As, BodySlide import, and final close.
+     */
+    @Test
+    void replacementGenerationAdvancesOnlyOnNewAndSuccessfulOpen() throws Exception {
+        Settings settings = SettingsTestSupport.initializedStore(temporaryDirectory);
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview",
+                ProjectSessions.create(settings::snapshot));
+
+        assertEquals(1L, flow.frame().sequence());
+        assertEquals(1L, flow.frame().replacementGeneration());
+
+        assertTrue(flow.request(WorkbenchProjectFlow.Intent.NEW).accepted());
+        assertEquals(2L, flow.frame().sequence());
+        assertEquals(2L, flow.frame().replacementGeneration());
+
+        flow.apply(SliderPresetEdits.create("Edited"));
+        assertEquals(3L, flow.frame().sequence());
+        assertEquals(2L, flow.frame().replacementGeneration());
+
+        flow.promoteNpcs(List.of(new NpcMorphAssignmentSnapshot(
+                "Amber", "Skyrim.esm", "Amber01", "NordRace", "00012345", List.of())));
+        assertEquals(4L, flow.frame().sequence());
+        assertEquals(2L, flow.frame().replacementGeneration());
+
+        flow.refreshSettings();
+        assertEquals(5L, flow.frame().sequence());
+        assertEquals(2L, flow.frame().replacementGeneration());
+
+        WorkbenchProjectFlow.Effect confirmNew = flow.request(WorkbenchProjectFlow.Intent.NEW).effect().orElseThrow();
+        assertEquals(WorkbenchProjectFlow.EffectKind.CONFIRM_NEW, confirmNew.kind());
+        assertTrue(flow.respond(confirmNew.token(), WorkbenchProjectFlow.Response.discard()).accepted());
+        assertEquals(6L, flow.frame().sequence());
+        assertEquals(3L, flow.frame().replacementGeneration());
+
+        WorkbenchProjectFlow.Effect saveAsChooser = flow.request(WorkbenchProjectFlow.Intent.SAVE_AS)
+                .effect().orElseThrow();
+        Path savedPath = temporaryDirectory.resolve("gen-save.jbs2bg");
+        assertTrue(flow.respond(saveAsChooser.token(), WorkbenchProjectFlow.Response.selected(savedPath)).accepted());
+        assertEquals(7L, flow.frame().sequence());
+        assertEquals(3L, flow.frame().replacementGeneration());
+
+        flow.apply(SliderPresetEdits.create("Before Save"));
+        assertTrue(flow.request(WorkbenchProjectFlow.Intent.SAVE).accepted());
+        assertEquals(9L, flow.frame().sequence());
+        assertEquals(3L, flow.frame().replacementGeneration());
+
+        Path bodySlide = temporaryDirectory.resolve("gen-import.xml");
+        Files.writeString(bodySlide, "<SliderPresets><Preset name=\"Imported\"/></SliderPresets>");
+        WorkbenchProjectFlow.Effect importChooser = flow.request(WorkbenchProjectFlow.Intent.IMPORT_BODYSLIDE)
+                .effect().orElseThrow();
+        assertTrue(flow.respond(importChooser.token(),
+                WorkbenchProjectFlow.Response.selectedSources(List.of(bodySlide))).accepted());
+        assertEquals(10L, flow.frame().sequence());
+        assertEquals(3L, flow.frame().replacementGeneration());
+
+        Path cleanSource = temporaryDirectory.resolve("clean-open.jbs2bg");
+        Files.copy(Path.of("test-resources", "projects", "legacy-project-semantics.jbs2bg"), cleanSource);
+        WorkbenchProjectFlow.Effect confirmOpen = flow.request(WorkbenchProjectFlow.Intent.OPEN)
+                .effect().orElseThrow();
+        WorkbenchProjectFlow.Effect openChooser = flow.respond(confirmOpen.token(),
+                WorkbenchProjectFlow.Response.discard()).effect().orElseThrow();
+        assertTrue(flow.respond(openChooser.token(), WorkbenchProjectFlow.Response.selected(cleanSource)).accepted());
+        assertEquals(11L, flow.frame().sequence());
+        assertEquals(4L, flow.frame().replacementGeneration());
+
+        Path recoveredSource = temporaryDirectory.resolve("recovered-open.jbs2bg");
+        Files.copy(Path.of("test-resources", "json-oracles", "project", "recovery-ordered-diagnostics.jbs2bg"),
+                recoveredSource);
+        WorkbenchProjectFlow.Effect recoveredChooser = flow.request(WorkbenchProjectFlow.Intent.OPEN)
+                .effect().orElseThrow();
+        assertTrue(flow.respond(recoveredChooser.token(),
+                WorkbenchProjectFlow.Response.selected(recoveredSource)).accepted());
+        assertEquals(12L, flow.frame().sequence());
+        assertEquals(5L, flow.frame().replacementGeneration());
+        assertEquals(ProjectLifecycleStatus.RECOVERED, flow.frame().snapshot().getLifecycleStatus());
+        assertFalse(flow.frame().diagnostics().isEmpty());
+
+        WorkbenchProjectFlow.Effect confirmClose = flow.request(WorkbenchProjectFlow.Intent.CLOSE)
+                .effect().orElseThrow();
+        WorkbenchProjectFlow.Update closed = flow.respond(confirmClose.token(),
+                WorkbenchProjectFlow.Response.discard());
+        assertTrue(closed.frame().closed());
+        assertEquals(12L, closed.frame().sequence());
+        assertEquals(5L, closed.frame().replacementGeneration());
+    }
+
+    /**
+     * Failed, rejected, cancelled, and stale Open attempts never advance replacementGeneration.
+     */
+    @Test
+    void replacementGenerationStaysUnchangedOnFailedRejectedCancelledAndStaleOpen() throws Exception {
+        Settings settings = SettingsTestSupport.initializedStore(temporaryDirectory);
+        ManualExecutor worker = new ManualExecutor();
+        JobCoordinator jobs = coordinator(worker);
+        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session, jobs);
+        long initialGeneration = flow.frame().replacementGeneration();
+
+        Path missing = temporaryDirectory.resolve("does-not-exist.jbs2bg");
+        WorkbenchProjectFlow.Effect failedChooser = flow.request(WorkbenchProjectFlow.Intent.OPEN)
+                .effect().orElseThrow();
+        flow.respond(failedChooser.token(), WorkbenchProjectFlow.Response.selected(missing));
+        worker.runNext();
+        assertEquals(JobCoordinator.Lifecycle.FAILED, jobs.frame().attempt().orElseThrow().lifecycle());
+        assertEquals(2L, flow.frame().sequence());
+        assertEquals(initialGeneration, flow.frame().replacementGeneration());
+
+        Path malformed = temporaryDirectory.resolve("malformed-open.jbs2bg");
+        Files.copy(Path.of("test-resources", "json-oracles", "project", "malformed-syntax.jbs2bg"), malformed);
+        WorkbenchProjectFlow.Effect rejectedChooser = flow.request(WorkbenchProjectFlow.Intent.OPEN)
+                .effect().orElseThrow();
+        flow.respond(rejectedChooser.token(), WorkbenchProjectFlow.Response.selected(malformed));
+        worker.runNext();
+        assertEquals(JobCoordinator.Lifecycle.FAILED, jobs.frame().attempt().orElseThrow().lifecycle());
+        assertEquals(3L, flow.frame().sequence());
+        assertEquals(initialGeneration, flow.frame().replacementGeneration());
+
+        Path valid = temporaryDirectory.resolve("valid-open.jbs2bg");
+        Files.copy(Path.of("test-resources", "projects", "legacy-project-semantics.jbs2bg"), valid);
+        WorkbenchProjectFlow.Effect cancelledChooser = flow.request(WorkbenchProjectFlow.Intent.OPEN)
+                .effect().orElseThrow();
+        flow.respond(cancelledChooser.token(), WorkbenchProjectFlow.Response.selected(valid));
+        jobs.requestCancel();
+        worker.runNext();
+        assertEquals(JobCoordinator.Lifecycle.CANCELLED, jobs.frame().attempt().orElseThrow().lifecycle());
+        assertEquals(3L, flow.frame().sequence());
+        assertEquals(initialGeneration, flow.frame().replacementGeneration());
+
+        WorkbenchProjectFlow.Effect staleChooser = flow.request(WorkbenchProjectFlow.Intent.OPEN)
+                .effect().orElseThrow();
+        flow.respond(staleChooser.token(), WorkbenchProjectFlow.Response.selected(valid));
+        session.apply(SliderPresetEdits.create("Concurrent newer basis"));
+        worker.runNext();
+        assertEquals(JobCoordinator.Lifecycle.COMPLETED_WITH_ISSUES, jobs.frame().attempt().orElseThrow().lifecycle());
+        assertTrue(jobs.frame().attempt().orElseThrow().diagnostics().stream()
+                .anyMatch(diagnostic -> diagnostic.code().equals("STALE_RESULT")));
+        assertEquals(3L, flow.frame().sequence());
+        assertEquals(initialGeneration, flow.frame().replacementGeneration());
+    }
+
+    /** Frame enforces positive sequence, positive replacementGeneration, and replacementGeneration <= sequence. */
+    @Test
+    void frameRejectsInvalidSequenceAndReplacementGeneration() {
+        Settings settings = SettingsTestSupport.initializedStore(temporaryDirectory);
+        var snapshot = ProjectSessions.create(settings::snapshot).getSnapshot();
+
+        assertThrows(IllegalArgumentException.class,
+                () -> new WorkbenchProjectFlow.Frame(0, 1, snapshot, List.of(), "Title", false));
+        assertThrows(IllegalArgumentException.class,
+                () -> new WorkbenchProjectFlow.Frame(1, 0, snapshot, List.of(), "Title", false));
+        assertThrows(IllegalArgumentException.class,
+                () -> new WorkbenchProjectFlow.Frame(1, 2, snapshot, List.of(), "Title", false));
+        WorkbenchProjectFlow.Frame valid = new WorkbenchProjectFlow.Frame(2, 2, snapshot, List.of(), "Title", false);
+        assertEquals(2L, valid.sequence());
+        assertEquals(2L, valid.replacementGeneration());
     }
 
 }

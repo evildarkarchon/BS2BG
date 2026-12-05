@@ -167,7 +167,7 @@ public final class WorkbenchController {
     private WorkbenchFocusPolicy focusPolicy;
     private JavaFxWorkbenchAppearance appearanceAdapter;
     private long renderedProjectSequence;
-    private WorkbenchProjectFlow.Intent activeOperation;
+    private long renderedReplacementGeneration;
     private JobCoordinator.Subscription jobSubscription;
     private long renderedTerminalAttemptId;
     // The four Area modules, each loaded from its own FXML in attach and keyed by the Area it renders.
@@ -184,10 +184,8 @@ public final class WorkbenchController {
     private OutputDrawer outputDrawer;
     // The Output drawer FXML's fx:id namespace; read only by tests that drive the whole loaded Workbench.
     private Map<String, Object> outputDrawerNamespace = Map.of();
-    // Which feature presents the Project change being rendered with its own diagnostics; NONE outside such a change.
-    private DiagnosticsOwner diagnosticsOwner = DiagnosticsOwner.NONE;
-    private boolean resetTemplatesOnNextProjectFrame;
-    private boolean resetMorphsOnNextProjectFrame;
+    // Declarative diagnostics scope for the Project chrome render currently in flight; SHARED outside chrome renders.
+    private WorkbenchFeature.DiagnosticsScope activeDiagnosticsScope = WorkbenchFeature.DiagnosticsScope.SHARED;
     // The shared UIA list workarounds; the Templates and Morphs Areas are handed this one helper for their
     // refilling lists.
     private final UiaListHelper uiaLists = new UiaListHelper(WorkbenchFocusPolicy::ownsSceneFocus);
@@ -345,24 +343,24 @@ public final class WorkbenchController {
             }
 
             /**
-             * Records the feature-owned sequence first so render does not replay generic lifecycle feedback. The
-             * shell arbitrates the change's diagnostics by the feature that published it: a Templates or Morphs
-             * edit presents its own, so the other Area's projection of the same Project frame stays clear meanwhile.
+             * Records the feature-owned sequence first and stacks the update's declarative diagnostics scope around
+             * the chrome re-render so reconciling Areas and (for exclusive owners) the Project diagnostics surface
+             * respect the originating feature's ownership.
              */
             @Override
-            public void render(long sequence, WorkbenchFeature.Update<?> update) {
+            public void render(long sequence, WorkbenchFeature.DiagnosticsScope diagnosticsScope) {
                 renderedProjectSequence = sequence;
-                DiagnosticsOwner previous = diagnosticsOwner;
-                diagnosticsOwner = previous.and(DiagnosticsOwner.of(update));
+                WorkbenchFeature.DiagnosticsScope previous = activeDiagnosticsScope;
+                activeDiagnosticsScope = previous.combine(Objects.requireNonNull(diagnosticsScope, "diagnosticsScope"));
                 try {
                     WorkbenchController.this.render(projectFlow.frame());
                 } finally {
-                    diagnosticsOwner = previous;
+                    activeDiagnosticsScope = previous;
                 }
             }
         });
         // Each Area renders as it mounts in loadAreas, so it needs a context before the first Project or job frame.
-        context = buildContext(projectFlow.frame(), false, false);
+        context = buildContext();
         focusPolicy = createFocusPolicy();
         // Read only when a satellite registers, which is after configureAppearance has built the adapter.
         satellites = new SatelliteRegistry(() -> appearanceAdapter.frame());
@@ -386,6 +384,8 @@ public final class WorkbenchController {
                 closeCoordinator.requestClose();
             }
         });
+        renderedProjectSequence = projectFlow.frame().sequence();
+        renderedReplacementGeneration = projectFlow.frame().replacementGeneration();
         jobSubscription = projectFlow.jobs().observe(this::renderJobFrame);
         settingsArea.publishStartupEvidence();
         stage.addEventHandler(WindowEvent.WINDOW_HIDDEN, event -> {
@@ -396,7 +396,6 @@ public final class WorkbenchController {
             settingsArea.close();
             outputDrawer.close();
         });
-        renderedProjectSequence = projectFlow.frame().sequence();
         renderNavigation(navigationFrame);
         // The first Project frame fans out to every Area.
         render(projectFlow.frame());
@@ -597,25 +596,6 @@ public final class WorkbenchController {
             WorkbenchController.this.returnToMorphs(Objects.requireNonNull(assignment, "assignment"));
         }
 
-        /**
-         * Re-renders the Project chrome and the other Areas after an Area published a Project snapshot itself, with
-         * neither Templates nor Morphs projecting the change's diagnostics.
-         */
-        @Override
-        public void projectChanged(WorkbenchFeature.Update<?> update, boolean ownsDiagnostics) {
-            Objects.requireNonNull(update, "update");
-            // NPC Database owns these diagnostics and task wording. Suppress the generic lifecycle feedback while
-            // Project chrome and other Areas reconcile the final snapshot after promotion has published.
-            diagnosticsOwner = DiagnosticsOwner.ANOTHER_AREA;
-            try {
-                WorkbenchProjectFlow.Frame projectFrame = projectFlow.frame();
-                renderedProjectSequence = projectFrame.sequence();
-                render(projectFrame, ownsDiagnostics ? List.of() : projectFrame.diagnostics());
-            } finally {
-                diagnosticsOwner = DiagnosticsOwner.NONE;
-            }
-        }
-
         /** Navigates to the NPC Database, keeping the launcher as its Back to Morphs return target. */
         @Override
         public void openNpcDatabase(WorkbenchNavigation.FocusTarget returnTarget) {
@@ -711,10 +691,8 @@ public final class WorkbenchController {
 
     /** Reprojects every Settings-dependent JavaFX surface after WorkbenchCloseCoordinator refreshed Project flow. */
     private void refreshPublishedSettings() {
-        WorkbenchProjectFlow.Frame projectFrame = projectFlow.frame();
         // Settings-driven derived choices are not a second user Project command and must not create generic Activity.
-        renderedProjectSequence = projectFrame.sequence();
-        render(projectFrame);
+        render(projectFlow.frame());
         templatesFeature.refreshSettings();
         templatesArea.render(context);
         outputDrawer.refreshGenerationSettings();
@@ -1133,22 +1111,22 @@ public final class WorkbenchController {
 
     /** Dispatches directly to the Project flow after any Workbench-owned Settings close decision is complete. */
     private void dispatchProject(WorkbenchProjectFlow.Intent intent) {
-        activeOperation = Objects.requireNonNull(intent, "intent");
-        try {
-            apply(projectFlow.request(intent));
-        } finally {
-            activeOperation = null;
-        }
+        WorkbenchProjectFlow.Intent required = Objects.requireNonNull(intent, "intent");
+        apply(required, projectFlow.request(required));
     }
 
     /**
      * Completes synchronous platform effects in order while restoring their semantic launcher focus.
      */
-    private void apply(WorkbenchProjectFlow.Update update) {
+    private void apply(WorkbenchProjectFlow.Intent intent, WorkbenchProjectFlow.Update update) {
         WorkbenchProjectFlow.Update current = update;
         WorkbenchNavigation.FocusTarget returnTarget = null;
         while (true) {
+            boolean publishFeedback = !current.frame().closed()
+                    && current.frame().sequence() != renderedProjectSequence;
             render(current.frame());
+            if (publishFeedback)
+                publishProjectFeedback(intent, current.frame());
             if (current.effect().isEmpty()) {
                 if (returnTarget != null)
                     requestFocus(returnTarget);
@@ -1165,7 +1143,7 @@ public final class WorkbenchController {
                     ProjectEffectDialogs::answer)
                     : platform.complete(effect, stage);
             if (response.kind() == WorkbenchProjectFlow.ResponseKind.CANCELLED)
-                publishProjectCancellation(activeOperation);
+                publishProjectCancellation(intent);
             current = projectFlow.respond(effect.token(), response);
         }
     }
@@ -1179,70 +1157,53 @@ public final class WorkbenchController {
     }
 
     /**
-     * Renders title, lifecycle summary, and complete structured diagnostics from one immutable Project frame.
+     * Renders title, lifecycle summary, and scoped structured diagnostics from one immutable Project frame, detects
+     * Project replacement from {@link WorkbenchProjectFlow.Frame#replacementGeneration()}, reconciles Project-backed
+     * features, and fans the cross-Area context out to every Area.
      */
     private void render(WorkbenchProjectFlow.Frame frame) {
-        render(frame, frame.diagnostics());
-    }
-
-    /**
-     * Renders the Project snapshot with diagnostics chosen by the operation that owns the current report, then builds
-     * this frame's context (with its reset-on-Open decisions), lets the Project-consuming features accept the frame,
-     * and fans the context out to every Area.
-     */
-    private void render(WorkbenchProjectFlow.Frame frame, List<ProjectDiagnostic> diagnostics) {
+        boolean replaced = frame.replacementGeneration() != renderedReplacementGeneration;
+        renderedReplacementGeneration = frame.replacementGeneration();
+        renderedProjectSequence = frame.sequence();
         stage.setTitle(frame.title());
         projectStatusText.setText(projectStatus(frame));
-        diagnosticsText.setText(ProjectDiagnosticFormatter.format(diagnostics));
-        boolean lifecyclePublication = frame.sequence() != renderedProjectSequence;
-        boolean lifecycleReset = lifecyclePublication
-                && (activeOperation == WorkbenchProjectFlow.Intent.NEW
-                || activeOperation == WorkbenchProjectFlow.Intent.OPEN);
+        List<ProjectDiagnostic> chromeDiagnostics =
+                activeDiagnosticsScope == WorkbenchFeature.DiagnosticsScope.OWNER_EXCLUSIVE
+                        ? List.of() : frame.diagnostics();
+        diagnosticsText.setText(ProjectDiagnosticFormatter.format(chromeDiagnostics));
         // Built before the NPC Database reset below, because that dispatch already renders against this context; the
         // Area is handed it first, as it renders its own updates against the last context it received.
-        context = buildContext(frame, resetTemplatesOnNextProjectFrame || lifecycleReset,
-                resetMorphsOnNextProjectFrame || lifecycleReset);
+        context = buildContext();
         // Every feature and Area exists here: render runs only after attach has loaded them all (renderAreas below
         // writes to each of them unconditionally).
-        if (lifecycleReset) {
+        if (replaced) {
             navigation.clearNpcDatabaseReturn();
             npcDatabaseArea.render(context);
             npcDatabaseArea.dispatch(new NpcDatabaseFeature.ClearAllSelections());
         }
-        if (templatesFeature.frame().projectSequence() != frame.sequence()) {
-            templatesFeature.acceptProjectFrame(frame, context.resetTemplates(),
-                    diagnosticsOwner.keepsDiagnosticsFromTemplates() ? List.of() : frame.diagnostics());
-        }
+        List<ProjectDiagnostic> areaDiagnostics =
+                activeDiagnosticsScope == WorkbenchFeature.DiagnosticsScope.SHARED
+                        ? frame.diagnostics() : List.of();
+        if (templatesFeature.frame().projectSequence() != frame.sequence())
+            templatesFeature.acceptProjectFrame(frame, replaced, areaDiagnostics);
         if (morphsFeature.frame().projectSequence() != frame.sequence())
-            morphsFeature.acceptProjectFrame(frame, context.resetMorphs(),
-                    diagnosticsOwner.keepsDiagnosticsFromMorphs() ? List.of() : frame.diagnostics());
-        outputFeature.acceptProjectFrame(frame, context.resetOutput());
-        resetTemplatesOnNextProjectFrame = false;
-        resetMorphsOnNextProjectFrame = false;
+            morphsFeature.acceptProjectFrame(frame, replaced, areaDiagnostics);
+        outputFeature.acceptProjectFrame(frame, replaced);
         renderAreas();
-        if (!frame.closed() && frame.sequence() != renderedProjectSequence) {
-            renderedProjectSequence = frame.sequence();
-            publishProjectFeedback(frame);
-        }
     }
 
     /**
-     * Builds the context the Areas render against from the shell's current sources. The Project-mutation flag is the
-     * pipeline's gate, which follows rendered job frames; the any-job flag reads the coordinator, as the Area renders
-     * did before they took the context. Settings live availability changes only when a Save or Reload job completes,
-     * and that job's terminal frame rebuilds the context.
+     * Builds the cross-Area context from the shell's current sources. The Project-mutation flag is the pipeline's
+     * gate, which follows rendered job frames; the any-job flag reads the coordinator, as the Area renders did before
+     * they took the context. Settings live availability changes only when a Save or Reload job completes, and that
+     * job's terminal frame rebuilds the context.
      *
-     * @param project        the Project frame the context describes
-     * @param resetTemplates whether accepting {@code project} resets Templates browsing state
-     * @param resetMorphs    whether accepting {@code project} resets Morphs browsing state
      * @return a new immutable context
      */
-    private WorkbenchContext buildContext(WorkbenchProjectFlow.Frame project, boolean resetTemplates,
-                                          boolean resetMorphs) {
+    private WorkbenchContext buildContext() {
         JobCoordinator.Frame jobs = jobFrame();
-        return new WorkbenchContext(project, resetTemplates, resetMorphs, pipeline.mutationsBlocked(),
-                jobs.active() || jobs.shutdownRequested(), settingsFeature.frame().liveAvailable(),
-                Optional.ofNullable(activeOperation));
+        return new WorkbenchContext(pipeline.mutationsBlocked(),
+                jobs.active() || jobs.shutdownRequested(), settingsFeature.frame().liveAvailable());
     }
 
     /**
@@ -1270,9 +1231,7 @@ public final class WorkbenchController {
         saveProjectMenuItem.setDisable(blocked);
         themeChoice.setDisable(blocked);
         saveAsProjectMenuItem.setDisable(blocked);
-        // A job frame resets nothing: resets belong to the Project frame that consumes them, rendered below for an
-        // Open Project terminal.
-        context = buildContext(projectFlow.frame(), false, false);
+        context = buildContext();
         renderAreas();
         updateActivityRetry(activityList.getSelectionModel().getSelectedItem());
 
@@ -1289,26 +1248,9 @@ public final class WorkbenchController {
 
         if (current.isPresent() && current.orElseThrow().lifecycle().terminal()) {
             JobCoordinator.Attempt terminal = current.orElseThrow();
-            WorkbenchProjectFlow.Frame projectFrame = projectFlow.frame();
-            if (terminal.operation().name().equals("Open Project")
-                    && projectFrame.sequence() != templatesFeature.frame().projectSequence()
-                    && (terminal.lifecycle() == JobCoordinator.Lifecycle.COMPLETED
-                    || terminal.lifecycle() == JobCoordinator.Lifecycle.COMPLETED_WITH_ISSUES))
-                resetTemplatesOnNextProjectFrame = true;
-            if (terminal.operation().name().equals("Open Project")
-                    && projectFrame.sequence() != morphsFeature.frame().projectSequence()
-                    && (terminal.lifecycle() == JobCoordinator.Lifecycle.COMPLETED
-                    || terminal.lifecycle() == JobCoordinator.Lifecycle.COMPLETED_WITH_ISSUES))
-                resetMorphsOnNextProjectFrame = true;
-            if (terminal.operation().name().equals("Open Project")
-                    && (terminal.lifecycle() == JobCoordinator.Lifecycle.COMPLETED
-                    || terminal.lifecycle() == JobCoordinator.Lifecycle.COMPLETED_WITH_ISSUES)) {
-                navigation.clearNpcDatabaseReturn();
-                npcDatabaseArea.dispatch(new NpcDatabaseFeature.ClearAllSelections());
-            }
-            // The job terminal record is the authoritative feedback source for async work.
-            renderedProjectSequence = projectFrame.sequence();
-            render(projectFrame);
+            // The job terminal record is the authoritative feedback source for async work; replacement resets follow
+            // the Project frame's replacementGeneration rather than inspecting operation names.
+            render(projectFlow.frame());
             if (terminal.id().value() > renderedTerminalAttemptId) {
                 renderedTerminalAttemptId = terminal.id().value();
                 renderTerminalJob(terminal);
@@ -1413,8 +1355,8 @@ public final class WorkbenchController {
     /**
      * Publishes one Project outcome with validation/failure distinctions and a truthful terminal disposition.
      */
-    private void publishProjectFeedback(WorkbenchProjectFlow.Frame frame) {
-        OperationDescription operation = operationDescription(activeOperation);
+    private void publishProjectFeedback(WorkbenchProjectFlow.Intent intent, WorkbenchProjectFlow.Frame frame) {
+        OperationDescription operation = operationDescription(intent);
         long diagnosticCount = frame.diagnostics().size();
         boolean failed = frame.diagnostics().stream()
                 .anyMatch(diagnostic -> diagnostic.getSeverity() == DiagnosticSeverity.ERROR);
@@ -1469,60 +1411,6 @@ public final class WorkbenchController {
         UiaListHelper.setKeyedChildIfChanged(statusIconHost.getChildren(), status.severity().icon(),
                 icon -> SemanticIcons.create(icon, true));
         SeverityStyle.apply(statusText, status.severity());
-    }
-
-    /**
-     * The shell's diagnostics arbitration: which feature presents the Project change being rendered with its own
-     * diagnostics, so the shell keeps them out of the other Area's projection of the same Project frame. Templates and
-     * Morphs are the two Areas that project a frame's diagnostics.
-     */
-    private enum DiagnosticsOwner {
-        /** No change owns them: Templates and Morphs both project the frame's diagnostics. */
-        NONE,
-        /** A Templates edit presents them; Morphs projects none. */
-        TEMPLATES,
-        /** A Morphs edit presents them; Templates projects none. */
-        MORPHS,
-        /**
-         * Another Area presents them (the NPC Database through {@code projectChanged}), or a Templates and a Morphs
-         * change render nested; neither Templates nor Morphs projects them.
-         */
-        ANOTHER_AREA;
-
-        /**
-         * @param update the feature update whose Project change the chrome is rendering
-         * @return the owner the update's feature makes: Templates or Morphs for their own updates, else none
-         */
-        static DiagnosticsOwner of(WorkbenchFeature.Update<?> update) {
-            if (update instanceof TemplatesFeature.Update)
-                return TEMPLATES;
-            if (update instanceof MorphsFeature.Update)
-                return MORPHS;
-            return NONE;
-        }
-
-        /**
-         * Combines an enclosing owner with a nested one, so a nested render keeps every suppression the enclosing
-         * render already made.
-         *
-         * @param nested the owner of the nested render
-         * @return the owner that suppresses what either one suppresses
-         */
-        DiagnosticsOwner and(DiagnosticsOwner nested) {
-            if (this == NONE || this == nested)
-                return nested;
-            return nested == NONE ? this : ANOTHER_AREA;
-        }
-
-        /** @return whether the Templates projection of the frame must stay clear of its diagnostics */
-        boolean keepsDiagnosticsFromTemplates() {
-            return this == MORPHS || this == ANOTHER_AREA;
-        }
-
-        /** @return whether the Morphs projection of the frame must stay clear of its diagnostics */
-        boolean keepsDiagnosticsFromMorphs() {
-            return this == TEMPLATES || this == ANOTHER_AREA;
-        }
     }
 
     /**

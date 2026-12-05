@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
@@ -27,6 +28,7 @@ import com.asdasfa.jbs2bg.project.NpcMorphAssignmentIdentity;
 import com.asdasfa.jbs2bg.project.ProjectSessions;
 import com.asdasfa.jbs2bg.testing.JavaFxFreeTypeGraph;
 import com.asdasfa.jbs2bg.workbench.MonotonicClock;
+import com.asdasfa.jbs2bg.workbench.WorkbenchFeature;
 import com.asdasfa.jbs2bg.workbench.WorkbenchProjectFlow;
 
 /** Verifies the window-scoped source catalog through its intents and immutable feature frames. */
@@ -277,6 +279,43 @@ class NpcDatabaseFeatureTest {
                 new NpcDatabaseFeature.LeaveArea(),
                 new NpcDatabaseFeature.BackToMorphs()))
             assertFalse(feature.isMutation(local), local.toString());
+    }
+
+    /**
+     * Single promotion reports its published Project sequence with OWNER_AREA scope, bulk promotion reports its
+     * published Project sequence with OWNER_EXCLUSIVE scope, and empty promotions or non-promotion updates leave
+     * projectSequence empty with SHARED scope.
+     */
+    @Test
+    void promotionsDeclareProjectSequenceAndDiagnosticsScopeOnlyWhenProjectFlowRuns() throws Exception {
+        Path source = temporaryDirectory.resolve("promotions.txt");
+        Files.writeString(source, "Master.esm | Amber | First | NordRace | 00000A\n"
+                + "Master.esm | Beta | Second | NordRace | 00000B\n");
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview",
+                ProjectSessions.create(emptySettings()));
+        NpcDatabaseFeature feature = new NpcDatabaseFeature(flow, Clock.fixed(START, ZoneOffset.UTC));
+
+        NpcDatabaseFeature.Update emptySingle = feature.dispatch(new NpcDatabaseFeature.AddSelected());
+        assertEquals(OptionalLong.empty(), emptySingle.projectSequence());
+        assertEquals(WorkbenchFeature.DiagnosticsScope.SHARED, emptySingle.diagnosticsScope());
+
+        NpcDatabaseFeature.Update emptyBulk = feature.dispatch(new NpcDatabaseFeature.AddAllVisible());
+        assertEquals(OptionalLong.empty(), emptyBulk.projectSequence());
+        assertEquals(WorkbenchFeature.DiagnosticsScope.SHARED, emptyBulk.diagnosticsScope());
+
+        feature.commitSource(NpcDatabaseSourceReader.read(source));
+        NpcDatabaseFeature.Update selected = feature.dispatch(new NpcDatabaseFeature.SelectRow(
+                new NpcMorphAssignmentIdentity("Master.esm", "First")));
+        assertEquals(OptionalLong.empty(), selected.projectSequence());
+        assertEquals(WorkbenchFeature.DiagnosticsScope.SHARED, selected.diagnosticsScope());
+
+        NpcDatabaseFeature.Update single = feature.dispatch(new NpcDatabaseFeature.AddSelected());
+        assertEquals(OptionalLong.of(flow.frame().sequence()), single.projectSequence());
+        assertEquals(WorkbenchFeature.DiagnosticsScope.OWNER_AREA, single.diagnosticsScope());
+
+        NpcDatabaseFeature.Update bulk = feature.dispatch(new NpcDatabaseFeature.AddAllVisible());
+        assertEquals(OptionalLong.of(flow.frame().sequence()), bulk.projectSequence());
+        assertEquals(WorkbenchFeature.DiagnosticsScope.OWNER_EXCLUSIVE, bulk.diagnosticsScope());
     }
 
     /**

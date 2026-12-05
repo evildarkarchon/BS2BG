@@ -1139,6 +1139,12 @@ public final class TemplatesFeature
             return OptionalLong.of(frame.projectSequence());
         }
 
+        /** @return OWNER_AREA so reconciling Areas stay clear of diagnostics already presented by Templates */
+        @Override
+        public WorkbenchFeature.DiagnosticsScope diagnosticsScope() {
+            return WorkbenchFeature.DiagnosticsScope.OWNER_AREA;
+        }
+
         /** Creates a local update with one tokenized platform effect. */
         private Update(boolean accepted, Frame frame, Optional<Effect> effect) {
             this(accepted, frame, effect, OutcomeKind.NONE);

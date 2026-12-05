@@ -19,8 +19,12 @@ An NPC selected for BodyGen output together with its assigned Slider Presets. It
 _Avoid_: Morphed NPC, Project NPC
 
 **Settings**:
-The paired Standard and UUNP slider defaults, multipliers, and inversions that determine Slider Preset editing endpoints and generated output. One pair is current at a time; Save and Reload replace both together.
+The paired Standard and UUNP **Settings Profile** values that determine **Slider Preset** editing endpoints and generated output. One pair is current at a time; Save and Reload replace both together.
 _Avoid_: Config, preferences (generation and theme preferences are separate)
+
+**Settings Profile**:
+Either the Standard or UUNP half of **Settings**, holding its slider defaults, output multipliers, and case-insensitive inversion identities.
+_Avoid_: Body mode, mode, family
 
 **NPC Database**:
 A session-scoped source catalog of NPCs that may be copied into a Project for morph assignment. Its entries remain independent from the Project.

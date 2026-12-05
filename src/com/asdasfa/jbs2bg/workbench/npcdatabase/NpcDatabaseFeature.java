@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.random.RandomGenerator;
 
@@ -207,8 +208,8 @@ public final class NpcDatabaseFeature
             case DismissPromotionReport ignored -> dismissPromotionReport();
             case LeaveArea ignored -> leaveArea();
             case BackToMorphs ignored -> backToMorphs();
-            case AddSelected ignored -> promoted(promoteSelected());
-            case AddAllVisible ignored -> promoted(promoteVisible());
+            case AddSelected ignored -> promoteSelected();
+            case AddAllVisible ignored -> promoteVisible();
             case RequestRemoveSource ignored -> requestRemoveSource();
             case RequestClearVisible ignored -> requestClearVisible();
         };
@@ -319,35 +320,35 @@ public final class NpcDatabaseFeature
         return new Update(true, frame);
     }
 
-    /** Wraps one promotion report as the update that produced it. */
-    private Update promoted(PromotionReport report) {
-        return new Update(true, frame, Optional.empty(), Optional.of(report));
-    }
-
     /**
      * Promotes the selected database entry through the sole Project flow. The catalog row remains selected.
      *
-     * @return the exact Project outcome for the selected row, or an empty report when nothing is selected
+     * @return update carrying the promotion report and, when a Project edit ran, the published Project sequence
      */
-    private PromotionReport promoteSelected() {
-        PromotionReport report = new PromotionReport(false,
-                frame.selectedRow().map(row -> List.of(promote(row)))
-                .orElseGet(List::of));
+    private Update promoteSelected() {
+        Optional<NPC> selected = frame.selectedRow();
+        List<PromotionEntry> entries = selected.map(row -> List.of(promote(row))).orElseGet(List::of);
+        OptionalLong projectSequence = selected.isPresent()
+                ? OptionalLong.of(projectFlow.frame().sequence())
+                : OptionalLong.empty();
+        PromotionReport report = new PromotionReport(false, entries);
         promotionReport = Optional.of(report);
         report.lastAddedIdentity().ifPresent(identity -> returnAssignment = Optional.of(identity));
         publish();
-        return report;
+        return new Update(true, frame, Optional.empty(), Optional.of(report), projectSequence);
     }
 
     /**
      * Promotes every row in one frozen filtered view, reporting each duplicate or rejection separately.
      * No catalog membership, filtering, or selection changes as Project outcomes arrive.
      *
-     * @return one ordered result per visible database identity
+     * @return update carrying one ordered result per visible identity and, when a Project promotion ran, the
+     *         published Project sequence
      */
-    private PromotionReport promoteVisible() {
+    private Update promoteVisible() {
         List<NPC> captured = List.copyOf(view.visibleSet().getRows());
         List<PromotionEntry> entries = new ArrayList<>(captured.size());
+        OptionalLong projectSequence = OptionalLong.empty();
         if (!captured.isEmpty()) {
             List<NpcMorphAssignmentSnapshot> sources = new ArrayList<>(captured.size());
             for (NPC row : captured)
@@ -355,6 +356,7 @@ public final class NpcDatabaseFeature
             // ProjectSession classifies every row before one sorted aggregate commit, retaining
             // row diagnostics without publishing a Project snapshot for each visible identity.
             NpcPromotionOutcome outcome = projectFlow.promoteNpcs(sources);
+            projectSequence = OptionalLong.of(projectFlow.frame().sequence());
             for (int index = 0; index < captured.size(); index++)
                 entries.add(promotionEntry(captured.get(index), outcome.getRowOutcomes().get(index)));
         }
@@ -362,7 +364,7 @@ public final class NpcDatabaseFeature
         promotionReport = Optional.of(report);
         report.lastAddedIdentity().ifPresent(identity -> returnAssignment = Optional.of(identity));
         publish();
-        return report;
+        return new Update(true, frame, Optional.empty(), Optional.of(report), projectSequence);
     }
 
     /** Copies one source row into a Project edit so the catalog never owns the resulting assignment. */
@@ -751,24 +753,58 @@ public final class NpcDatabaseFeature
     /**
      * Result of one NPC Database intent or confirmation response.
      *
-     * @param accepted  whether the intent applied (false for an invisible row, an unknown source, a request with
-     *                  nothing to act on, or a stale confirmation token)
-     * @param frame     catalog frame after the intent
-     * @param effect    effect the caller must realize, if any
-     * @param promotion promotion report this dispatch produced, present only for Add and Add All
+     * @param accepted        whether the intent applied (false for an invisible row, an unknown source, a request with
+     *                        nothing to act on, or a stale confirmation token)
+     * @param frame           catalog frame after the intent
+     * @param effect          effect the caller must realize, if any
+     * @param promotion       promotion report this dispatch produced, present only for Add and Add All
+     * @param projectSequence published Project sequence when Add or Add All actually invoked the Project flow, or
+     *                        empty otherwise
      */
-    public record Update(boolean accepted, Frame frame, Optional<Effect> effect, Optional<PromotionReport> promotion)
+    public record Update(boolean accepted, Frame frame, Optional<Effect> effect, Optional<PromotionReport> promotion,
+                         OptionalLong projectSequence)
             implements WorkbenchFeature.Update<Effect> {
         /** Validates the immutable result payload. */
         public Update {
             Objects.requireNonNull(frame, "frame");
             Objects.requireNonNull(effect, "effect");
             Objects.requireNonNull(promotion, "promotion");
+            Objects.requireNonNull(projectSequence, "projectSequence");
         }
 
-        /** Creates an update with no effect and no promotion report. */
+        /** Creates an update with no effect, no promotion report, and no Project sequence. */
         public Update(boolean accepted, Frame frame) {
-            this(accepted, frame, Optional.empty(), Optional.empty());
+            this(accepted, frame, Optional.empty(), Optional.empty(), OptionalLong.empty());
+        }
+
+        /** Creates an update with no Project sequence. */
+        public Update(boolean accepted, Frame frame, Optional<Effect> effect, Optional<PromotionReport> promotion) {
+            this(accepted, frame, effect, promotion, OptionalLong.empty());
+        }
+
+        /**
+         * Reports the published Project sequence when a promotion invoked the Project flow, or empty otherwise.
+         *
+         * @return the published Project sequence, or empty
+         */
+        @Override
+        public OptionalLong projectSequence() {
+            return projectSequence;
+        }
+
+        /**
+         * Bulk promotions present every diagnostic exclusively; single promotions keep diagnostics out of other Areas
+         * while allowing the shell's Project diagnostics surface to show them; all other updates use shared scope.
+         *
+         * @return the diagnostics arbitration scope for this update
+         */
+        @Override
+        public WorkbenchFeature.DiagnosticsScope diagnosticsScope() {
+            if (projectSequence.isEmpty() || promotion.isEmpty())
+                return WorkbenchFeature.DiagnosticsScope.SHARED;
+            return promotion.orElseThrow().bulk()
+                    ? WorkbenchFeature.DiagnosticsScope.OWNER_EXCLUSIVE
+                    : WorkbenchFeature.DiagnosticsScope.OWNER_AREA;
         }
     }
 }

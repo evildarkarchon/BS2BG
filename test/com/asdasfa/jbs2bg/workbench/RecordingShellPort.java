@@ -84,13 +84,6 @@ public final class RecordingShellPort implements ShellPort {
         requests.add("importBodySlidePresets()");
     }
 
-    /** Records the request with whether the Area owns the change's diagnostics. */
-    @Override
-    public void projectChanged(WorkbenchFeature.Update<?> update, boolean ownsDiagnostics) {
-        Objects.requireNonNull(update, "update");
-        requests.add("projectChanged(ownsDiagnostics=" + ownsDiagnostics + ")");
-    }
-
     /**
      * Records the request and answers the target set by {@link #focusTargetIs}; the NPC Database primary content
      * until a test sets another, since there is no real focus policy behind this port.

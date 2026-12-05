@@ -1,5 +1,6 @@
 package com.asdasfa.jbs2bg.workbench;
 
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 
@@ -32,6 +33,42 @@ public interface WorkbenchFeature<I, U extends WorkbenchFeature.Update<E>, E> {
     U dispatch(I intent);
 
     /**
+     * Declares how the shell arbitrates Project diagnostics when a feature update triggers a Project chrome render.
+     * Scopes are strictly ordered from least to most restrictive: {@link #SHARED} &lt; {@link #OWNER_AREA} &lt;
+     * {@link #OWNER_EXCLUSIVE}.
+     */
+    enum DiagnosticsScope {
+        /**
+         * No single Area owns the diagnostics: the shell's Project diagnostics surface and reconciling Areas all
+         * project the Project frame's diagnostics.
+         */
+        SHARED,
+        /**
+         * The originating Area presents its own diagnostics: the shell's Project diagnostics surface still shows the
+         * Project frame's diagnostics, while reconciling Areas receive an empty diagnostics list.
+         */
+        OWNER_AREA,
+        /**
+         * The originating Area presents every diagnostic exclusively: both the shell's Project diagnostics surface
+         * and reconciling Areas stay clear of the Project frame's diagnostics.
+         */
+        OWNER_EXCLUSIVE;
+
+        /**
+         * Combines an enclosing scope with a nested scope, preserving the stricter suppression
+         * ({@link #SHARED} &lt; {@link #OWNER_AREA} &lt; {@link #OWNER_EXCLUSIVE}).
+         *
+         * @param other scope to combine with this scope
+         * @return the stricter of this scope and {@code other}
+         * @throws NullPointerException when {@code other} is null
+         */
+        public DiagnosticsScope combine(DiagnosticsScope other) {
+            DiagnosticsScope required = Objects.requireNonNull(other, "other");
+            return this.ordinal() >= required.ordinal() ? this : required;
+        }
+    }
+
+    /**
      * The parts of a feature update the pipeline reads.
      *
      * @param <E> the effect type the update may request
@@ -51,6 +88,15 @@ public interface WorkbenchFeature<I, U extends WorkbenchFeature.Update<E>, E> {
          */
         default OptionalLong projectSequence() {
             return OptionalLong.empty();
+        }
+
+        /**
+         * Declares how the shell arbitrates Project diagnostics when this update triggers a Project chrome render.
+         *
+         * @return diagnostics arbitration scope; defaults to {@link DiagnosticsScope#SHARED}
+         */
+        default DiagnosticsScope diagnosticsScope() {
+            return DiagnosticsScope.SHARED;
         }
     }
 }

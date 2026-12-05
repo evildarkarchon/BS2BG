@@ -4,9 +4,10 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -84,6 +85,21 @@ public abstract class ModuleTest<M> {
             Objects.requireNonNull(namespace, "namespace");
             Objects.requireNonNull(root, "root");
             Objects.requireNonNull(render, "render");
+        }
+    }
+
+    /**
+     * One Project chrome render triggered by the shared dispatch pipeline.
+     *
+     * @param sequence         Project sequence passed to the chrome
+     * @param diagnosticsScope declarative diagnostics arbitration scope passed to the chrome
+     */
+    public record ChromeRender(long sequence, WorkbenchFeature.DiagnosticsScope diagnosticsScope) {
+        /** Requires a positive Project sequence and non-null diagnostics scope. */
+        public ChromeRender {
+            if (sequence <= 0)
+                throw new IllegalArgumentException("sequence must be positive");
+            Objects.requireNonNull(diagnosticsScope, "diagnosticsScope");
         }
     }
 
@@ -176,10 +192,11 @@ public abstract class ModuleTest<M> {
                 return renderedSequence[0];
             }
 
-            /** Records the sequence and re-renders the module against a fresh context, as the shell's chrome does. */
+            /** Records the sequence and scope and re-renders the module against a fresh context, as the shell's chrome does. */
             @Override
-            public void render(long sequence, WorkbenchFeature.Update<?> update) {
+            public void render(long sequence, WorkbenchFeature.DiagnosticsScope diagnosticsScope) {
                 renderedSequence[0] = sequence;
+                self.get().recordChromeRender(sequence, diagnosticsScope);
                 self.get().renderContext();
             }
         });
@@ -213,6 +230,7 @@ public abstract class ModuleTest<M> {
         private final WorkbenchProjectFlow flow;
         private final DispatchPipeline pipeline;
         private final Stage stage;
+        private final List<ChromeRender> chromeRenders = new ArrayList<>();
         private WorkbenchContext context;
 
         /** Wraps one loaded module and its host. */
@@ -266,6 +284,16 @@ public abstract class ModuleTest<M> {
             return context;
         }
 
+        /** @return every Project chrome render the dispatch pipeline triggered, oldest first */
+        public List<ChromeRender> chromeRenders() {
+            return List.copyOf(chromeRenders);
+        }
+
+        /** Records one Project chrome render triggered by the dispatch pipeline. */
+        private void recordChromeRender(long sequence, WorkbenchFeature.DiagnosticsScope diagnosticsScope) {
+            chromeRenders.add(new ChromeRender(sequence, diagnosticsScope));
+        }
+
         /** Shows the Stage, for tests that assert real focus. */
         public void show() {
             stage.show();
@@ -276,8 +304,8 @@ public abstract class ModuleTest<M> {
          */
         public void renderContext() {
             JobCoordinator.Frame jobs = flow.jobs().frame();
-            context = new WorkbenchContext(flow.frame(), false, false, pipeline.mutationsBlocked(),
-                    jobs.active() || jobs.shutdownRequested(), test.settingsLiveAvailable(), Optional.empty());
+            context = new WorkbenchContext(pipeline.mutationsBlocked(),
+                    jobs.active() || jobs.shutdownRequested(), test.settingsLiveAvailable());
             mounted.render().accept(context);
         }
     }

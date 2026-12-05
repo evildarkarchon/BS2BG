@@ -41,6 +41,7 @@ public final class WorkbenchProjectFlow {
     private final ProjectSession projectSession;
     private final JobCoordinator jobs;
     private long sequence;
+    private long replacementGeneration;
     private long nextEffectToken;
     private Frame frame;
     private Effect pendingEffect;
@@ -66,7 +67,17 @@ public final class WorkbenchProjectFlow {
         this.projectSession = Objects.requireNonNull(projectSession, "projectSession");
         this.jobs = Objects.requireNonNull(jobs, "jobs");
         this.nextEffectToken = 1;
-        publish(projectSession.newProject());
+        publish(projectSession.newProject(), true);
+    }
+
+    /**
+     * Reports whether an Open outcome actually replaced the active Project rather than failing, rejecting, or
+     * cancelling.
+     */
+    private static boolean isProjectReplacement(ProjectOutcome outcome) {
+        return !(outcome instanceof FailedOutcome)
+                && !(outcome instanceof RejectedOutcome)
+                && !(outcome instanceof CancelledOutcome);
     }
 
     /**
@@ -303,13 +314,25 @@ public final class WorkbenchProjectFlow {
 
     /**
      * Coherent Workbench projection of one completely published Project outcome.
+     *
+     * @param sequence              monotonic publication sequence incremented on every published Project outcome
+     * @param replacementGeneration monotonic Project-replacement generation incremented only on New Project and
+     *                              non-stale, non-cancelled, non-failed, non-rejected Open Project
+     * @param snapshot              authoritative immutable Project snapshot
+     * @param diagnostics           diagnostics associated with this publication
+     * @param title                 derived window title for {@code snapshot}
+     * @param closed                whether the Workbench Project flow has committed its final close
      */
-    public record Frame(long sequence, ProjectSnapshot snapshot, List<ProjectDiagnostic> diagnostics, String title,
-                        boolean closed) {
+    public record Frame(long sequence, long replacementGeneration, ProjectSnapshot snapshot,
+                        List<ProjectDiagnostic> diagnostics, String title, boolean closed) {
         /** Defensively owns the diagnostics associated with this publication. */
         public Frame {
             if (sequence <= 0)
                 throw new IllegalArgumentException("sequence must be positive");
+            if (replacementGeneration <= 0)
+                throw new IllegalArgumentException("replacementGeneration must be positive");
+            if (replacementGeneration > sequence)
+                throw new IllegalArgumentException("replacementGeneration must not exceed sequence");
             Objects.requireNonNull(snapshot, "snapshot");
             diagnostics = List.copyOf(Objects.requireNonNull(diagnostics, "diagnostics"));
             Objects.requireNonNull(title, "title");
@@ -354,7 +377,7 @@ public final class WorkbenchProjectFlow {
         if (intent == Intent.CLOSE && !frame.snapshot().isDirty())
             return closeWindow();
         if (intent == Intent.NEW && !frame.snapshot().isDirty()) {
-            publish(projectSession.newProject());
+            publish(projectSession.newProject(), true);
             return accepted(null);
         }
         if (intent == Intent.SAVE && frame.snapshot().getFileIdentity().isPresent()) {
@@ -436,7 +459,7 @@ public final class WorkbenchProjectFlow {
             if (response.kind() != ResponseKind.DISCARD)
                 return rejected();
             clearPendingEffect();
-            publish(projectSession.newProject());
+            publish(projectSession.newProject(), true);
             return accepted(null);
         }
         if (pendingEffect.kind() == EffectKind.CONFIRM_OPEN) {
@@ -509,13 +532,24 @@ public final class WorkbenchProjectFlow {
     }
 
     /**
-     * Publishes exactly one ProjectSession outcome as the next coherent Workbench frame.
+     * Publishes exactly one ProjectSession outcome as the next coherent Workbench frame without advancing the
+     * Project replacement generation.
      */
     private void publish(ProjectOutcome outcome) {
+        publish(outcome, false);
+    }
+
+    /**
+     * Publishes exactly one ProjectSession outcome as the next coherent Workbench frame, advancing
+     * {@link Frame#replacementGeneration()} only when the outcome replaced the active Project.
+     */
+    private void publish(ProjectOutcome outcome, boolean replaced) {
         ProjectOutcome required = Objects.requireNonNull(outcome, "outcome");
         sequence++;
-        frame = new Frame(sequence, required.getSnapshot(), required.getDiagnostics(), title(required.getSnapshot()),
-                false);
+        if (replaced)
+            replacementGeneration++;
+        frame = new Frame(sequence, replacementGeneration, required.getSnapshot(), required.getDiagnostics(),
+                title(required.getSnapshot()), false);
     }
 
     /**
@@ -546,10 +580,11 @@ public final class WorkbenchProjectFlow {
 
     /**
      * Marks the immutable Project frame closed on the serialized publication lane without inventing a new Project
-     * publication sequence.
+     * publication sequence or replacement generation.
      */
     private void markClosed() {
-        frame = new Frame(frame.sequence(), frame.snapshot(), frame.diagnostics(), frame.title(), true);
+        frame = new Frame(frame.sequence(), frame.replacementGeneration(), frame.snapshot(), frame.diagnostics(),
+                frame.title(), true);
     }
 
     /**
@@ -606,7 +641,7 @@ public final class WorkbenchProjectFlow {
             boolean stale = result.diagnostics().stream()
                     .anyMatch(diagnostic -> diagnostic.code().equals("STALE_RESULT"));
             if (!stale && result.lifecycle() != JobCoordinator.Lifecycle.CANCELLED)
-                result.value().ifPresent(this::publish);
+                result.value().ifPresent(outcome -> publish(outcome, isProjectReplacement(outcome)));
         }, Optional.of(openRetryFactory(capturedSource)));
     }
 

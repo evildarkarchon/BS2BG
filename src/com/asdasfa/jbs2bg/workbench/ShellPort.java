@@ -69,18 +69,6 @@ public interface ShellPort {
     void importBodySlidePresets();
 
     /**
-     * Reports a Project change the Area published itself, outside the pipeline's generic chrome step, so the shell
-     * re-renders the Project chrome and every Area from the current Project frame. The shell arbitrates the change's
-     * diagnostics: no other Area projects them.
-     *
-     * @param update          the feature update that published the change
-     * @param ownsDiagnostics true when the Area presents every diagnostic of the change itself, so the Workbench's
-     *                        Project diagnostics surface stays clear; false shows the Project frame's diagnostics
-     *                        there
-     */
-    void projectChanged(WorkbenchFeature.Update<?> update, boolean ownsDiagnostics);
-
-    /**
      * Classifies the current focus owner as a semantic target, so an Area can put focus back after a modal dialog
      * without retaining a node that a re-render may replace.
      *

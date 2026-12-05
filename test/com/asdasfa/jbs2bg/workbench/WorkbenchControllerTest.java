@@ -44,6 +44,7 @@ import com.asdasfa.jbs2bg.project.SliderChoiceSnapshot;
 import com.asdasfa.jbs2bg.project.SliderPresetSnapshot;
 import com.asdasfa.jbs2bg.testing.ManualExecutor;
 import com.asdasfa.jbs2bg.workbench.jobs.JobCoordinator;
+import com.asdasfa.jbs2bg.workbench.npcdatabase.NpcDatabaseFeature;
 import com.asdasfa.jbs2bg.workbench.templates.SliderChoiceRow;
 import com.asdasfa.jbs2bg.workbench.settings.SettingsFeature;
 import com.asdasfa.jbs2bg.workbench.templates.TemplatesArea;
@@ -3003,6 +3004,82 @@ class WorkbenchControllerTest {
             assertEquals("NPC Database catalog",
                     ((TableView<?>) LoadedWorkbench.node(loader, "npcCatalogTable")).getAccessibleText());
             stage.close();
+        });
+    }
+
+    /**
+     * A stale Open completion does not replace the active Project, so it must preserve NPC Database source and row
+     * selections as well as the Back-to-Morphs launcher return target.
+     */
+    @Test
+    void staleOpenPreservesNpcDatabaseSelectionAndReturnTarget() throws Exception {
+        assertTrue(fixture().startup().isSuccessful());
+        Path openSource = temporaryDirectory.resolve("stale-open-project.jbs2bg");
+        Files.copy(Path.of("test-resources", "projects", "legacy-project-semantics.jbs2bg"), openSource);
+        Path npcSource = temporaryDirectory.resolve("stale-open-npcs.txt");
+        Files.writeString(npcSource, "Skyrim.esm | Amber | Amber01 | NordRace | 00012345\n");
+        ManualExecutor worker = new ManualExecutor();
+        JobCoordinator jobs = new JobCoordinator(worker, Runnable::run,
+                Clock.fixed(Instant.parse("2026-08-29T20:00:00Z"), ZoneOffset.UTC),
+                (delay, action) -> () -> {
+                    // This controlled stale Open settles before prolonged cancellation is relevant.
+                }, failure -> {
+            throw new AssertionError("Unexpected coordinator callback failure", failure);
+        });
+        ProjectSession session = fixture().newSession();
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session, jobs);
+        RecordingPlatform platform = new RecordingPlatform();
+        platform.respondNpcSourcesWith(Optional.of(List.of(npcSource)));
+        platform.respondWith(WorkbenchProjectFlow.Response.selected(openSource));
+
+        FxTestToolkit.runOnFxThread(() -> {
+            FXMLLoader loader = new FXMLLoader(Main.class.getResource("workbench.fxml"));
+            Parent root = loader.load();
+            WorkbenchController controller = loader.getController();
+            Stage stage = new Stage();
+            Scene scene = new Scene(root, 1300.0, 800.0);
+            stage.setScene(scene);
+            try {
+                controller.attach(flow, stage, platform, fixture().environment());
+                stage.show();
+
+                ((ToggleButton) loader.getNamespace().get("morphsAreaButton")).fire();
+                Button addNpcsLauncher = (Button) LoadedWorkbench.node(loader, "addNpcsFromDatabaseButton");
+                addNpcsLauncher.requestFocus();
+                addNpcsLauncher.fire();
+
+                ((Button) LoadedWorkbench.node(loader, "importNpcSourcesButton")).fire();
+                worker.runNext();
+                @SuppressWarnings("unchecked")
+                ListView<NpcDatabaseFeature.Source> sources =
+                        (ListView<NpcDatabaseFeature.Source>) LoadedWorkbench.node(loader, "npcSourceList");
+                @SuppressWarnings("unchecked")
+                TableView<NPC> catalog = (TableView<NPC>) LoadedWorkbench.node(loader, "npcCatalogTable");
+                sources.getSelectionModel().selectFirst();
+                catalog.getSelectionModel().selectFirst();
+                assertNotNull(sources.getSelectionModel().getSelectedItem());
+                assertEquals("Amber", catalog.getSelectionModel().getSelectedItem().getName());
+
+                long generationBefore = flow.frame().replacementGeneration();
+                ((MenuItem) loader.getNamespace().get("openProjectMenuItem")).fire();
+                // Advance the authoritative session basis before the worker commits so Open settles as STALE_RESULT.
+                session.apply(SliderPresetEdits.create("Concurrent newer basis"));
+                worker.runNext();
+
+                JobCoordinator.Attempt stale = jobs.frame().attempt().orElseThrow();
+                assertEquals(JobCoordinator.Lifecycle.COMPLETED_WITH_ISSUES, stale.lifecycle());
+                assertTrue(stale.diagnostics().stream()
+                        .anyMatch(diagnostic -> diagnostic.code().equals("STALE_RESULT")));
+                assertEquals(generationBefore, flow.frame().replacementGeneration());
+                assertNotNull(sources.getSelectionModel().getSelectedItem());
+                assertEquals("Amber", catalog.getSelectionModel().getSelectedItem().getName());
+
+                ((Button) LoadedWorkbench.node(loader, "backToMorphsButton")).fire();
+                assertEquals("Morphs", ((Label) loader.getNamespace().get("areaTitle")).getText());
+                assertSame(addNpcsLauncher, scene.getFocusOwner());
+            } finally {
+                stage.close();
+            }
         });
     }
 

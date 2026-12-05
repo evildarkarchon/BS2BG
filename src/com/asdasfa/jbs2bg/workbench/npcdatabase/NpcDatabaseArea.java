@@ -67,7 +67,8 @@ import javafx.stage.Stage;
  * selection-following NPC inspector with its portrait thumbnail. It translates its controls into
  * {@link NpcDatabaseFeature} intents through the shared {@link DispatchPipeline} on the any-job gate, renders only
  * committed immutable frames, runs its own source imports on the central job path, and words its own feedback. The
- * return to Morphs, Project re-rendering after a promotion, and semantic focus go through the {@link ShellPort}.
+ * return to Morphs and semantic focus go through the {@link ShellPort}; Project promotions flow through the shared
+ * pipeline's Project chrome step.
  * <p>
  * Loaded from {@code npc-database-area.fxml} by {@link #load}; every method runs on the JavaFX Application Thread.
  */
@@ -179,7 +180,7 @@ public final class NpcDatabaseArea implements WorkbenchArea {
      * @param jobs       the central job coordinator source imports run on
      * @param pipeline   the shared dispatch pipeline that gates mutations and runs the dialog round-trip
      * @param platform   the native-effect adapter that shows the source chooser
-     * @param shell      the shell port for feedback, focus, the return to Morphs and Project re-rendering
+     * @param shell      the shell port for feedback, focus, and the return to Morphs
      * @param portraits  the shared NPC portrait viewer this Area's inspector thumbnail opens
      * @param satellites the shell's appearance, which re-themes and dismisses the column-filter popup
      * @param owner      the Workbench window that owns the source chooser and the column-filter popup
@@ -413,19 +414,7 @@ public final class NpcDatabaseArea implements WorkbenchArea {
      */
     public void dispatch(NpcDatabaseFeature.Intent intent) {
         pipeline.dispatch(feature, DispatchPipeline.Gate.ANY_JOB, DispatchPipeline.Callbacks.of(
-                this::renderUpdate, this::realize, this::report), Objects.requireNonNull(intent, "intent"));
-    }
-
-    /**
-     * Renders one NPC Database update. A promotion first asks the shell to reconcile the Project chrome and the other
-     * Areas with the snapshot it published, as the update carries no Project sequence for the pipeline's generic
-     * chrome step: that step would project the Project frame's diagnostics, which the NPC Database reports itself.
-     */
-    private void renderUpdate(NpcDatabaseFeature.Update update) {
-        // The bulk report presents every row diagnostic locally; projecting the Project frame here would
-        // expose either a final row's diagnostic or the same aggregate on an unrelated global surface.
-        update.promotion().ifPresent(report -> shell.projectChanged(update, report.bulk()));
-        render(update.frame());
+                update -> render(update.frame()), this::realize, this::report), Objects.requireNonNull(intent, "intent"));
     }
 
     /**

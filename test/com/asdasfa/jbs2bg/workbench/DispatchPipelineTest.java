@@ -2,6 +2,7 @@ package com.asdasfa.jbs2bg.workbench;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Clock;
@@ -235,45 +236,73 @@ class DispatchPipelineTest {
 
     /**
      * The Project chrome re-renders before the feature's own render only when an update reaches a Project sequence
-     * the chrome has not rendered, and it is handed that update so the shell can tell which feature published the
-     * change; features without a Project sequence never touch it.
+     * the chrome has not rendered, passing that update's declarative diagnostics scope; features without a Project
+     * sequence never touch it.
      */
     @Test
     void projectChromeReRendersOnlyOnANewProjectSequence() {
         chrome.rendered = 4;
         FakeFeature feature = new FakeFeature(
                 new FakeUpdate("same", OptionalLong.of(4), Optional.empty()),
-                new FakeUpdate("changed", OptionalLong.of(5), Optional.empty()),
+                new FakeUpdate("shared", OptionalLong.of(5), Optional.empty(),
+                        WorkbenchFeature.DiagnosticsScope.SHARED),
+                new FakeUpdate("area", OptionalLong.of(6), Optional.empty(),
+                        WorkbenchFeature.DiagnosticsScope.OWNER_AREA),
+                new FakeUpdate("exclusive", OptionalLong.of(7), Optional.empty(),
+                        WorkbenchFeature.DiagnosticsScope.OWNER_EXCLUSIVE),
                 new FakeUpdate("local", OptionalLong.empty(), Optional.empty()),
-                new FakeUpdate("again", OptionalLong.of(5), Optional.empty()));
+                new FakeUpdate("again", OptionalLong.of(7), Optional.empty(),
+                        WorkbenchFeature.DiagnosticsScope.OWNER_EXCLUSIVE));
 
-        for (FakeIntent intent : List.of(new Browse(), new Edit(), new Browse(), new Browse()))
+        for (FakeIntent intent : List.of(new Browse(), new Edit(), new Edit(), new Edit(), new Browse(), new Browse()))
             pipeline.dispatch(feature, callbacks(), intent);
 
         assertEquals(List.of("render same", "report Browse[] same->same",
-                "chrome 5 for changed", "render changed", "report Edit[] changed->changed",
+                "chrome 5 scope=SHARED", "render shared", "report Edit[] shared->shared",
+                "chrome 6 scope=OWNER_AREA", "render area", "report Edit[] area->area",
+                "chrome 7 scope=OWNER_EXCLUSIVE", "render exclusive", "report Edit[] exclusive->exclusive",
                 "render local", "report Browse[] local->local",
                 "render again", "report Browse[] again->again"), log);
     }
 
     /**
-     * A confirmation response that commits a Project edit re-renders the chrome before its own render, handing the
-     * chrome the response rather than the request.
+     * A confirmation response that commits a Project edit re-renders the chrome before its own render, passing the
+     * response's diagnostics scope rather than the request's.
      */
     @Test
     void confirmationResponseOnANewProjectSequenceReRendersTheChrome() {
         chrome.rendered = 7;
         FakeFeature feature = new FakeFeature(new FakeUpdate("requested", OptionalLong.of(7),
-                Optional.of(new FakeEffect("confirm-clear"))));
+                Optional.of(new FakeEffect("confirm-clear")), WorkbenchFeature.DiagnosticsScope.SHARED));
         dialogs.confirmations.add(WorkbenchFeedback.DialogAction.CLEAR);
         WorkbenchFeedback.DialogSpec spec = WorkbenchFeedback.DialogSpec.destructiveAction(
                 "Clear visible?", "Clear every visible Slider Preset?", WorkbenchFeedback.DialogAction.CLEAR);
 
         pipeline.dispatch(feature, callbacks(effect -> DispatchPipeline.Realization.confirm(spec,
-                action -> new FakeUpdate("cleared", OptionalLong.of(8), Optional.empty()))), new Remove());
+                action -> new FakeUpdate("cleared", OptionalLong.of(8), Optional.empty(),
+                        WorkbenchFeature.DiagnosticsScope.OWNER_AREA))), new Remove());
 
-        assertEquals(List.of("render requested", "confirm Clear visible? pending=true", "chrome 8 for cleared",
-                "render cleared", "report Remove[] requested->cleared"), log);
+        assertEquals(List.of("render requested", "confirm Clear visible? pending=true",
+                "chrome 8 scope=OWNER_AREA", "render cleared", "report Remove[] requested->cleared"), log);
+    }
+
+    /** DiagnosticsScope.combine is commutative, monotonic (SHARED < OWNER_AREA < OWNER_EXCLUSIVE), and rejects null. */
+    @Test
+    void diagnosticsScopeCombinePreservesTheStricterScope() {
+        var shared = WorkbenchFeature.DiagnosticsScope.SHARED;
+        var ownerArea = WorkbenchFeature.DiagnosticsScope.OWNER_AREA;
+        var ownerExclusive = WorkbenchFeature.DiagnosticsScope.OWNER_EXCLUSIVE;
+
+        assertEquals(shared, shared.combine(shared));
+        assertEquals(ownerArea, shared.combine(ownerArea));
+        assertEquals(ownerArea, ownerArea.combine(shared));
+        assertEquals(ownerArea, ownerArea.combine(ownerArea));
+        assertEquals(ownerExclusive, shared.combine(ownerExclusive));
+        assertEquals(ownerExclusive, ownerExclusive.combine(shared));
+        assertEquals(ownerExclusive, ownerArea.combine(ownerExclusive));
+        assertEquals(ownerExclusive, ownerExclusive.combine(ownerArea));
+        assertEquals(ownerExclusive, ownerExclusive.combine(ownerExclusive));
+        assertThrows(NullPointerException.class, () -> shared.combine(null));
     }
 
     /** Failure dialogs and richer platform completions use the same publish → complete → answer round-trip. */
@@ -338,9 +367,14 @@ class DispatchPipelineTest {
     record FakeEffect(String name) {
     }
 
-    /** Fake feature update with an optional Project sequence and effect. */
-    record FakeUpdate(String label, OptionalLong projectSequence, Optional<FakeEffect> effect)
+    /** Fake feature update with an optional Project sequence, effect, and diagnostics scope. */
+    record FakeUpdate(String label, OptionalLong projectSequence, Optional<FakeEffect> effect,
+                      WorkbenchFeature.DiagnosticsScope diagnosticsScope)
             implements WorkbenchFeature.Update<FakeEffect> {
+        /** Creates a fake update with the default SHARED diagnostics scope. */
+        FakeUpdate(String label, OptionalLong projectSequence, Optional<FakeEffect> effect) {
+            this(label, projectSequence, effect, WorkbenchFeature.DiagnosticsScope.SHARED);
+        }
     }
 
     /** Fake JavaFX-free feature that returns scripted updates and records every dispatched intent. */
@@ -397,11 +431,11 @@ class DispatchPipelineTest {
             return rendered;
         }
 
-        /** Records the sequence and logs the chrome render with the update that reached it. */
+        /** Records the sequence and logs the chrome render with its diagnostics scope. */
         @Override
-        public void render(long sequence, WorkbenchFeature.Update<?> update) {
+        public void render(long sequence, WorkbenchFeature.DiagnosticsScope diagnosticsScope) {
             rendered = sequence;
-            log.add("chrome " + sequence + " for " + ((FakeUpdate) update).label());
+            log.add("chrome " + sequence + " scope=" + diagnosticsScope);
         }
     }
 }
