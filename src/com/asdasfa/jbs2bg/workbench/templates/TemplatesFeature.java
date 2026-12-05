@@ -1,8 +1,6 @@
 package com.asdasfa.jbs2bg.workbench.templates;
 
 import java.time.Clock;
-import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -14,7 +12,6 @@ import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
 import com.asdasfa.jbs2bg.data.Settings;
-import com.asdasfa.jbs2bg.filtering.ColumnCriterion;
 import com.asdasfa.jbs2bg.filtering.FilterColumn;
 import com.asdasfa.jbs2bg.filtering.FilteredView;
 import com.asdasfa.jbs2bg.filtering.NameIdentity;
@@ -43,19 +40,11 @@ import com.asdasfa.jbs2bg.workbench.WorkbenchProjectFlow;
 public final class TemplatesFeature
         implements WorkbenchFeature<TemplatesFeature.Intent, TemplatesFeature.Update, TemplatesFeature.Effect> {
     private static final String NAME_COLUMN = "name";
-    private static final Duration TYPE_AHEAD_TIMEOUT = Duration.ofMillis(750);
 
     private final WorkbenchProjectFlow projectFlow;
     private final Supplier<Settings.Snapshot> currentSettings;
-    private final Clock clock;
-    private final FilteredView<SliderPresetSnapshot, NameIdentity> view = new FilteredView<>(
-            List.of(FilterColumn.of(NAME_COLUMN, preset -> preset.getName().toLowerCase(Locale.ROOT))),
-            ProjectIdentities::sliderPreset);
-    private List<SliderPresetSnapshot> sourcePresets = List.of();
-    private String filterText = "";
+    private final FilteredView<SliderPresetSnapshot, NameIdentity> view;
     private SortOrder sortOrder = SortOrder.NAME_ASCENDING;
-    private String typeAheadPrefix = "";
-    private Instant lastTypeAhead;
     private RenameState rename;
     private GangFrame gang = GangFrame.inactive();
     private OutcomeKind lastOutcomeKind = OutcomeKind.NONE;
@@ -75,7 +64,13 @@ public final class TemplatesFeature
                             Clock clock) {
         this.projectFlow = Objects.requireNonNull(projectFlow, "projectFlow");
         this.currentSettings = Objects.requireNonNull(currentSettings, "currentSettings");
-        this.clock = Objects.requireNonNull(clock, "clock");
+        this.view = FilteredView.<SliderPresetSnapshot, NameIdentity>builder(
+                List.of(FilterColumn.of(NAME_COLUMN, preset -> preset.getName().toLowerCase(Locale.ROOT))),
+                ProjectIdentities::sliderPreset)
+                .searchText(SliderPresetSnapshot::getName)
+                .initialSortOrder(List.of(SortKey.ascending(NAME_COLUMN)))
+                .typeAhead(Objects.requireNonNull(clock, "clock"), SliderPresetSnapshot::getName)
+                .build();
         reconcile(projectFlow.frame(), List.of());
     }
 
@@ -226,10 +221,11 @@ public final class TemplatesFeature
      * Applies case-insensitive contains filtering while letting FilteredView enforce selection visibility.
      */
     private Update changeFilter(String text) {
-        filterText = Objects.requireNonNull(text, "text");
-        applyFilter();
-        if (view.getSelection().isEmpty())
+        view.setTextFilter(Objects.requireNonNull(text, "text"));
+        if (view.getSelection().isEmpty()) {
+            gang = GangFrame.inactive();
             rename = null;
+        }
         publish(frame.projectSequence(), List.of());
         return new Update(true, frame);
     }
@@ -248,41 +244,16 @@ public final class TemplatesFeature
      * Selects by a timed visible-order prefix; repeated identical characters cycle matching rows.
      */
     private Update typeAhead(char character) {
-        if (Character.isISOControl(character))
+        Optional<NameIdentity> previous = view.getSelection();
+        if (!view.typeAhead(character))
             return new Update(false, frame);
-        Instant now = clock.instant();
-        String typed = String.valueOf(character).toLowerCase(Locale.ROOT);
-        boolean expired = lastTypeAhead == null || now.isBefore(lastTypeAhead)
-                || Duration.between(lastTypeAhead, now).compareTo(TYPE_AHEAD_TIMEOUT) > 0;
-        boolean repeated = !expired && typeAheadPrefix.length() == 1 && typeAheadPrefix.equals(typed);
-        typeAheadPrefix = expired || repeated ? typed : typeAheadPrefix + typed;
-        lastTypeAhead = now;
-
-        List<SliderPresetSnapshot> visible = view.visibleSet().getRows();
-        int start = repeated ? selectedIndex(visible) + 1 : 0;
-        for (int offset = 0; offset < visible.size(); offset++) {
-            SliderPresetSnapshot candidate = visible.get((start + offset) % visible.size());
-            if (candidate.getName().toLowerCase(Locale.ROOT).startsWith(typeAheadPrefix)) {
-                selectPreset(ProjectIdentities.sliderPreset(candidate));
-                publish(frame.projectSequence(), List.of());
-                return new Update(true, frame);
-            }
+        if (!previous.equals(view.getSelection())) {
+            // A gang lock or rename draft must never follow selection to another Slider Preset.
+            gang = GangFrame.inactive();
+            rename = null;
+            publish(frame.projectSequence(), frame.diagnostics());
         }
-        publish(frame.projectSequence(), List.of());
-        return new Update(false, frame);
-    }
-
-    /**
-     * Resolves the current selection inside one visible frame without retaining a row index as identity.
-     */
-    private int selectedIndex(List<SliderPresetSnapshot> visible) {
-        Optional<NameIdentity> selected = view.getSelection();
-        if (selected.isEmpty())
-            return -1;
-        for (int index = 0; index < visible.size(); index++)
-            if (ProjectIdentities.sliderPreset(visible.get(index)).equals(selected.orElseThrow()))
-                return index;
-        return -1;
+        return new Update(true, frame);
     }
 
     /**
@@ -366,7 +337,7 @@ public final class TemplatesFeature
      * by ProjectSession, preserving synthesized-default and stored-endpoint semantics.
      */
     private Update setChoiceEnabled(String choiceName, boolean enabled) {
-        SliderPresetSnapshot preset = selectedPreset();
+        SliderPresetSnapshot preset = view.selectedRow().orElse(null);
         if (preset == null)
             return new Update(false, frame);
         SliderChoiceSnapshot choice = findChoice(preset, choiceName);
@@ -383,7 +354,7 @@ public final class TemplatesFeature
      * ordering before any requested value becomes visible.
      */
     private Update setChoiceRange(String choiceName, int minimum, int maximum) {
-        SliderPresetSnapshot preset = selectedPreset();
+        SliderPresetSnapshot preset = view.selectedRow().orElse(null);
         if (preset == null)
             return new Update(false, frame);
         SliderChoiceSnapshot choice = findChoice(preset, choiceName);
@@ -408,7 +379,7 @@ public final class TemplatesFeature
      * Applies one bulk transform while publishing the requested gang state only after a usable Project outcome.
      */
     private Update applyBulkValue(GangMode mode, int value, GangFrame requestedGang) {
-        SliderPresetSnapshot preset = selectedPreset();
+        SliderPresetSnapshot preset = view.selectedRow().orElse(null);
         if (preset == null)
             return new Update(false, frame);
         UnaryOperator<SliderChoiceSnapshot> transform = switch (mode) {
@@ -447,18 +418,6 @@ public final class TemplatesFeature
     }
 
     /**
-     * Resolves the selected Slider Preset from the latest coherent Project publication without retaining a row index.
-     */
-    private SliderPresetSnapshot selectedPreset() {
-        Optional<NameIdentity> selected = view.getSelection();
-        if (selected.isEmpty())
-            return null;
-        return sourcePresets.stream()
-                .filter(preset -> ProjectIdentities.sliderPreset(preset).equals(selected.orElseThrow()))
-                .findFirst().orElse(null);
-    }
-
-    /**
      * Resolves one immutable Slider choice without changing the Settings-defined display casing.
      */
     private static SliderChoiceSnapshot findChoice(SliderPresetSnapshot preset, String choiceName) {
@@ -472,12 +431,7 @@ public final class TemplatesFeature
      * Opens inline rename for the selected identity using its latest display casing.
      */
     private Update beginRename() {
-        Optional<NameIdentity> selected = view.getSelection();
-        if (selected.isEmpty())
-            return new Update(false, frame);
-        SliderPresetSnapshot preset = sourcePresets.stream()
-                .filter(candidate -> ProjectIdentities.sliderPreset(candidate).equals(selected.orElseThrow()))
-                .findFirst().orElse(null);
+        SliderPresetSnapshot preset = view.selectedRow().orElse(null);
         if (preset == null)
             return new Update(false, frame);
         rename = new RenameState(ProjectIdentities.sliderPreset(preset), preset.getName(), List.of());
@@ -632,33 +586,12 @@ public final class TemplatesFeature
      * Replaces rows from one coherent Project publication before exposing the next feature frame.
      */
     private void reconcile(WorkbenchProjectFlow.Frame projectFrame, List<ProjectDiagnostic> diagnostics) {
-        sourcePresets = Objects.requireNonNull(projectFrame, "projectFrame").snapshot().getSliderPresets();
-        view.setRows(sourcePresets);
-        applyFilter();
-        if (view.getSelection().isEmpty())
+        view.setRows(Objects.requireNonNull(projectFrame, "projectFrame").snapshot().getSliderPresets());
+        if (view.getSelection().isEmpty()) {
             gang = GangFrame.inactive();
-        if (view.getSelection().isEmpty())
             rename = null;
-        applySort();
-        publish(projectFrame.sequence(), diagnostics);
-    }
-
-    /**
-     * Rebuilds the exact-value exclusion criterion whenever either the immutable Project rows or query changes.
-     * New Project values therefore cannot bypass a retained text filter.
-     */
-    private void applyFilter() {
-        String query = filterText.toLowerCase(Locale.ROOT);
-        if (query.isEmpty()) {
-            view.clearCriterion(NAME_COLUMN);
-            return;
         }
-        List<String> hidden = sourcePresets.stream()
-                .map(SliderPresetSnapshot::getName)
-                .filter(name -> !name.toLowerCase(Locale.ROOT).contains(query))
-                .map(name -> name.toLowerCase(Locale.ROOT))
-                .toList();
-        view.setCriterion(ColumnCriterion.hiding(NAME_COLUMN, hidden));
+        publish(projectFrame.sequence(), diagnostics);
     }
 
     /**
@@ -679,8 +612,9 @@ public final class TemplatesFeature
         visibleDiagnostics.removeIf(diagnostic -> ProjectOutputFormatter.SliderChoicePreviewException.CODE
                 .equals(diagnostic.getCode()));
         Optional<EditorFrame> editor = editorFrame(visibleDiagnostics);
-        frame = new Frame(++revision, projectSequence, view.visibleSet().getRows(), view.getSelection(), filterText,
-                sortOrder, Optional.ofNullable(rename), editor, lastOutcomeKind, visibleDiagnostics);
+        frame = new Frame(++revision, projectSequence, view.visibleSet().getRows(), view.getSelection(),
+                view.getTextFilter(), sortOrder, Optional.ofNullable(rename), editor, lastOutcomeKind,
+                visibleDiagnostics);
     }
 
     /**
@@ -690,19 +624,16 @@ public final class TemplatesFeature
      * @param diagnostics receives preview failures alongside Project operation diagnostics
      */
     private Optional<EditorFrame> editorFrame(List<ProjectDiagnostic> diagnostics) {
-        Optional<NameIdentity> selected = view.getSelection();
+        Optional<SliderPresetSnapshot> selected = view.selectedRow();
         if (selected.isEmpty())
             return Optional.empty();
         // One pinned Settings pair keeps every row preview of this frame consistent.
         Settings.Snapshot settings = currentSettings.get();
-        return sourcePresets.stream()
-                .filter(preset -> ProjectIdentities.sliderPreset(preset).equals(selected.orElseThrow()))
-                .findFirst()
-                .map(preset -> new EditorFrame(ProjectIdentities.sliderPreset(preset),
-                        preset.isUunp() ? Profile.UUNP : Profile.STANDARD,
-                        preset.getSliderChoices().stream().map(choice -> choiceFrame(choice, preset.isUunp(),
-                                settings, diagnostics))
-                                .toList(), gang));
+        return selected.map(preset -> new EditorFrame(ProjectIdentities.sliderPreset(preset),
+                preset.isUunp() ? Profile.UUNP : Profile.STANDARD,
+                preset.getSliderChoices().stream().map(choice -> choiceFrame(choice, preset.isUunp(),
+                        settings, diagnostics))
+                        .toList(), gang));
     }
 
     /**

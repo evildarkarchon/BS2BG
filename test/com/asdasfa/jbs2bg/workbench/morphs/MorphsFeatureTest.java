@@ -1,9 +1,7 @@
 package com.asdasfa.jbs2bg.workbench.morphs;
 
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Random;
@@ -24,6 +22,7 @@ import com.asdasfa.jbs2bg.workbench.WorkbenchProjectFlow;
 import static com.asdasfa.jbs2bg.data.SettingsTestSupport.emptySettings;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MorphsFeatureTest {
@@ -537,28 +536,88 @@ class MorphsFeatureTest {
     }
 
     /**
-     * Type-ahead follows the visible sorted order, cycles repeated characters, and resets after the accepted timeout.
+     * Target and NPC type-ahead keep the two catalogs mutually exclusive, drop assigned-preset selection on switch,
+     * preserve diagnostics, and leave state untouched on misses or same-row re-matches.
      */
     @Test
-    void typeAheadCyclesVisibleMatchesAndResetsAfterTimeout() {
+    void typeAheadAndNpcTypeAheadRespectMutuallyExclusiveSelectionAndPreserveDiagnostics() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
                 ProjectSessions.create(emptySettings()));
-        projectFlow.apply(CustomMorphTargetEdits.create("Alpha"));
-        projectFlow.apply(CustomMorphTargetEdits.create("Amber"));
-        projectFlow.apply(CustomMorphTargetEdits.create("Beta"));
-        MutableClock clock = new MutableClock(Instant.parse("2026-09-02T12:00:00Z"));
-        MorphsFeature feature = new MorphsFeature(projectFlow, clock);
+        projectFlow.apply(SliderPresetEdits.create("Alpha"));
+        projectFlow.apply(CustomMorphTargetEdits.create("Alpha", List.of("Alpha")));
+        projectFlow.apply(CustomMorphTargetEdits.create("Beta", List.of("Alpha")));
+        projectFlow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",
+                "NordRace", "000A2C94"));
+        projectFlow.apply(NpcMorphAssignmentEdits.create("Lyra", "Skyrim.esm", "LyraEditor",
+                "NordRace", "000A2C95"));
+        MorphsFeature feature = new MorphsFeature(projectFlow,
+                Clock.fixed(Instant.parse("2026-09-02T12:00:00Z"), ZoneOffset.UTC));
+        feature.dispatch(new MorphsFeature.Select(NameIdentity.of("Alpha")));
+        feature.dispatch(new MorphsFeature.SelectAssignedSliderPreset(NameIdentity.of("Alpha")));
 
-        feature.dispatch(new MorphsFeature.TypeAhead('a'));
-        NameIdentity first = feature.frame().selection().orElseThrow();
-        feature.dispatch(new MorphsFeature.TypeAhead('a'));
-        NameIdentity cycled = feature.frame().selection().orElseThrow();
-        clock.advance(Duration.ofMillis(751));
-        feature.dispatch(new MorphsFeature.TypeAhead('b'));
+        // Seed a durable diagnostic; type-ahead misses and switches must preserve it.
+        MorphsFeature.Update rejected = feature.dispatch(new MorphsFeature.Create("   "));
+        assertFalse(rejected.frame().diagnostics().isEmpty());
 
-        assertEquals(NameIdentity.of("Alpha"), first);
-        assertEquals(NameIdentity.of("Amber"), cycled);
-        assertEquals(NameIdentity.of("Beta"), feature.frame().selection().orElseThrow());
+        MorphsFeature.Update miss = feature.dispatch(new MorphsFeature.TypeAhead('z'));
+        assertFalse(miss.accepted());
+        assertSame(rejected.frame(), miss.frame());
+
+        MorphsFeature.Update toBeta = feature.dispatch(new MorphsFeature.TypeAhead('b'));
+        assertTrue(toBeta.accepted());
+        assertEquals(NameIdentity.of("Beta"), toBeta.frame().selection().orElseThrow());
+        assertTrue(toBeta.frame().editor().orElseThrow().assignedSelection().isEmpty());
+        assertEquals(rejected.frame().diagnostics(), toBeta.frame().diagnostics());
+
+        // Re-matching Beta when opposite catalog is empty keeps assignedSelection without publishing.
+        feature.dispatch(new MorphsFeature.SelectAssignedSliderPreset(NameIdentity.of("Alpha")));
+        MorphsFeature.Frame beforeSame = feature.frame();
+        MorphsFeature.Update sameBeta = feature.dispatch(new MorphsFeature.TypeAhead('b'));
+        assertTrue(sameBeta.accepted());
+        assertSame(beforeSame, sameBeta.frame());
+        assertEquals(NameIdentity.of("Alpha"),
+                sameBeta.frame().editor().orElseThrow().assignedSelection().orElseThrow());
+
+        // NPC type-ahead clears target selection and assignedSelection while preserving diagnostics.
+        MorphsFeature.Update toLydia = feature.dispatch(new MorphsFeature.NpcTypeAhead('l'));
+        assertTrue(toLydia.accepted());
+        assertTrue(toLydia.frame().selection().isEmpty());
+        assertEquals(new NpcMorphAssignmentIdentity("Skyrim.esm", "HousecarlWhiterun"),
+                toLydia.frame().npcSelection().orElseThrow());
+        assertTrue(toLydia.frame().npcEditor().orElseThrow().assignedSelection().isEmpty());
+        assertEquals(rejected.frame().diagnostics(), toLydia.frame().diagnostics());
+
+        MorphsFeature.Update npcMiss = feature.dispatch(new MorphsFeature.NpcTypeAhead('z'));
+        assertFalse(npcMiss.accepted());
+        assertSame(toLydia.frame(), npcMiss.frame());
+
+        // Target type-ahead switches back from NPC selection while preserving diagnostics.
+        MorphsFeature.Update toAlpha = feature.dispatch(new MorphsFeature.TypeAhead('a'));
+        assertTrue(toAlpha.accepted());
+        assertEquals(NameIdentity.of("Alpha"), toAlpha.frame().selection().orElseThrow());
+        assertTrue(toAlpha.frame().npcSelection().isEmpty());
+        assertEquals(rejected.frame().diagnostics(), toAlpha.frame().diagnostics());
+    }
+
+    /** Creating a Custom Morph Target retains the NPC catalog's active sort order. */
+    @Test
+    void createCustomMorphTargetPreservesNpcSortOrder() {
+        WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
+                ProjectSessions.create(emptySettings()));
+        projectFlow.apply(NpcMorphAssignmentEdits.create("Aela", "Skyrim.esm", "AelaEditor",
+                "NordRace", "0000A123"));
+        projectFlow.apply(NpcMorphAssignmentEdits.create("Lydia", "Companion.esp", "LydiaEditor",
+                "BretonRace", "0000BEEF"));
+        MorphsFeature feature = new MorphsFeature(projectFlow,
+                Clock.fixed(Instant.parse("2026-09-02T12:00:00Z"), ZoneOffset.UTC));
+        feature.dispatch(new MorphsFeature.ChangeNpcSort(MorphsFeature.NpcSortOrder.PLUGIN_ASCENDING));
+
+        MorphsFeature.Update created = feature.dispatch(new MorphsFeature.Create("All|Female"));
+
+        assertTrue(created.accepted());
+        assertEquals(List.of("Companion.esp/LydiaEditor", "Skyrim.esm/AelaEditor"),
+                created.frame().visibleNpcs().stream()
+                        .map(npc -> npc.getPluginName() + "/" + npc.getEditorId()).toList());
     }
 
     /**
@@ -609,38 +668,5 @@ class MorphsFeatureTest {
                 .map(target -> target.getName()).toList());
         assertTrue(removed.frame().selection().isEmpty());
         assertTrue(feature.dispatch(new MorphsFeature.ClearSelection()).accepted());
-    }
-
-    /** Minimal deterministic clock used to cross the type-ahead timeout without sleeping. */
-    private static final class MutableClock extends Clock {
-        private Instant now;
-
-        /** Creates the clock at one stable instant. */
-        private MutableClock(Instant now) {
-            this.now = now;
-        }
-
-        /** Advances the instant monotonically for one interaction step. */
-        private void advance(Duration duration) {
-            now = now.plus(duration);
-        }
-
-        /** {@inheritDoc} */
-        @Override
-        public ZoneId getZone() {
-            return ZoneOffset.UTC;
-        }
-
-        /** {@inheritDoc} */
-        @Override
-        public Clock withZone(ZoneId zone) {
-            return this;
-        }
-
-        /** {@inheritDoc} */
-        @Override
-        public Instant instant() {
-            return now;
-        }
     }
 }

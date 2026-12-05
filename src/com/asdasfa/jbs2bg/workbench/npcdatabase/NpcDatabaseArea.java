@@ -18,7 +18,6 @@ import com.asdasfa.jbs2bg.filtering.ProjectIdentities;
 import com.asdasfa.jbs2bg.filtering.SortDirection;
 import com.asdasfa.jbs2bg.filtering.SortKey;
 import com.asdasfa.jbs2bg.presentation.ProjectDiagnosticFormatter;
-import com.asdasfa.jbs2bg.project.NpcMorphAssignmentIdentity;
 import com.asdasfa.jbs2bg.workbench.AreaLoader;
 import com.asdasfa.jbs2bg.workbench.AreaPanes;
 import com.asdasfa.jbs2bg.workbench.DispatchPipeline;
@@ -285,14 +284,7 @@ public final class NpcDatabaseArea implements WorkbenchArea {
                 dispatch(selected == null ? new NpcDatabaseFeature.ClearSelection()
                         : new NpcDatabaseFeature.SelectRow(ProjectIdentities.npcDatabaseEntry(selected)));
         });
-        npcCatalogTable.addEventFilter(KeyEvent.KEY_TYPED, event -> {
-            if (event.getCharacter().length() == 1 && !event.isControlDown() && !event.isAltDown()
-                    && !Character.isISOControl(event.getCharacter().charAt(0))
-                    && !Character.isWhitespace(event.getCharacter().charAt(0))) {
-                dispatch(new NpcDatabaseFeature.TypeAhead(event.getCharacter().charAt(0)));
-                event.consume();
-            }
-        });
+        UiaListHelper.installTypeAhead(npcCatalogTable, ch -> dispatch(new NpcDatabaseFeature.TypeAhead(ch)));
         npcCatalogTable.addEventFilter(KeyEvent.KEY_PRESSED, event -> {
             if (event.getCode() == KeyCode.ENTER) {
                 dispatch(new NpcDatabaseFeature.AddSelected());
@@ -727,15 +719,7 @@ public final class NpcDatabaseArea implements WorkbenchArea {
         renderingNpcDatabase = true;
         try {
             UiaListHelper.setAllIfChanged(npcSourceList.getItems(), frame.sources());
-            NpcDatabaseFeature.Source selectedSource = npcSourceList.getSelectionModel().getSelectedItem();
-            Optional<Path> currentSource = selectedSource == null ? Optional.empty()
-                    : Optional.of(selectedSource.path());
-            if (!currentSource.equals(frame.selectedSource())) {
-                npcSourceList.getSelectionModel().clearSelection();
-                frame.selectedSource().ifPresent(path -> frame.sources().stream()
-                        .filter(source -> source.path().equals(path)).findFirst()
-                        .ifPresent(npcSourceList.getSelectionModel()::select));
-            }
+            UiaListHelper.reconcileSelection(npcSourceList, frame.selectedSource(), NpcDatabaseFeature.Source::path);
             UiaListHelper.setAllIfChanged(npcCatalogTable.getItems(), frame.visibleRows());
             List<TableColumn<NPC, ?>> sortedColumns = new ArrayList<>();
             for (SortKey key : frame.sortOrder()) {
@@ -751,18 +735,9 @@ public final class NpcDatabaseArea implements WorkbenchArea {
                     .filter(entry -> entry.getValue().equals(frame.sortOrder()))
                     .map(Map.Entry::getKey).findFirst().orElse("Multiple columns");
             npcSortChoice.setValue(sortLabel);
-            NPC selectedTableRow = npcCatalogTable.getSelectionModel().getSelectedItem();
-            Optional<NpcMorphAssignmentIdentity> currentRow = selectedTableRow == null ? Optional.empty()
-                    : Optional.of(ProjectIdentities.npcDatabaseEntry(selectedTableRow));
-            Optional<NpcMorphAssignmentIdentity> selectedRow = frame.selectedRow()
-                    .map(ProjectIdentities::npcDatabaseEntry);
-            if (!currentRow.equals(selectedRow)) {
-                npcCatalogTable.getSelectionModel().clearSelection();
-                frame.selectedRow().ifPresent(selected -> npcCatalogTable.getItems().stream()
-                        .filter(row -> ProjectIdentities.npcDatabaseEntry(row)
-                                .equals(ProjectIdentities.npcDatabaseEntry(selected)))
-                        .findFirst().ifPresent(npcCatalogTable.getSelectionModel()::select));
-            }
+            UiaListHelper.reconcileSelection(npcCatalogTable,
+                    frame.selectedRow().map(ProjectIdentities::npcDatabaseEntry),
+                    ProjectIdentities::npcDatabaseEntry);
             renderLabel(npcSourceCountText, frame.sources().size() + (frame.sources().size() == 1
                     ? " source loaded" : " sources loaded"));
             String summary = frame.visibleRows().size() + " of " + frame.rows().size()

@@ -42,7 +42,6 @@ import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
 import javafx.scene.control.Slider;
 import javafx.scene.control.TextField;
-import javafx.scene.control.TextInputControl;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.HBox;
@@ -410,13 +409,7 @@ public final class TemplatesArea implements WorkbenchArea {
                     ? new TemplatesFeature.ClearSelection()
                     : new TemplatesFeature.Select(NameIdentity.of(selected.getName())));
         });
-        sliderPresetList.addEventFilter(KeyEvent.KEY_TYPED, event -> {
-            if (!(event.getTarget() instanceof TextInputControl) && event.getCharacter().length() == 1
-                    && !event.isControlDown() && !event.isAltDown()) {
-                dispatch(new TemplatesFeature.TypeAhead(event.getCharacter().charAt(0)));
-                event.consume();
-            }
-        });
+        UiaListHelper.installTypeAhead(sliderPresetList, ch -> dispatch(new TemplatesFeature.TypeAhead(ch)));
     }
 
     /**
@@ -666,7 +659,8 @@ public final class TemplatesArea implements WorkbenchArea {
             sliderPresetFilter.setText(frame.filterText());
             sliderPresetSort.setValue(frame.sortOrder());
             sliderPresetItems.reconcile(frame.visiblePresets());
-            reconcileSliderPresetSelection(frame.selection());
+            UiaListHelper.reconcileSelection(sliderPresetList, frame.selection(),
+                    preset -> NameIdentity.of(preset.getName()));
             boolean validationVisible = !frame.diagnostics().isEmpty();
             templatesInfoBar.setManaged(validationVisible);
             templatesInfoBar.setVisible(validationVisible);
@@ -800,28 +794,6 @@ public final class TemplatesArea implements WorkbenchArea {
         activeRenameCell = null;
         activeRenameField = null;
         configureSliderPresetList();
-    }
-
-    /**
-     * Preserves the current focus/caret when the logical selection already matches the immutable feature frame.
-     */
-    private void reconcileSliderPresetSelection(Optional<NameIdentity> selection) {
-        SliderPresetSnapshot selected = sliderPresetList.getSelectionModel().getSelectedItem();
-        Optional<NameIdentity> current = selected == null
-                ? Optional.empty()
-                : Optional.of(NameIdentity.of(selected.getName()));
-        if (current.equals(selection))
-            return;
-        sliderPresetList.getSelectionModel().clearSelection();
-        selection.ifPresent(identity -> {
-            for (int index = 0; index < sliderPresetList.getItems().size(); index++) {
-                SliderPresetSnapshot candidate = sliderPresetList.getItems().get(index);
-                if (NameIdentity.of(candidate.getName()).equals(identity)) {
-                    sliderPresetList.getSelectionModel().select(index);
-                    break;
-                }
-            }
-        });
     }
 
     /**

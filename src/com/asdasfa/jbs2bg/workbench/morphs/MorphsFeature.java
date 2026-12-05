@@ -1,8 +1,6 @@
 package com.asdasfa.jbs2bg.workbench.morphs;
 
 import java.time.Clock;
-import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -14,7 +12,6 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.random.RandomGenerator;
 
-import com.asdasfa.jbs2bg.filtering.ColumnCriterion;
 import com.asdasfa.jbs2bg.filtering.FilterColumn;
 import com.asdasfa.jbs2bg.filtering.FilteredView;
 import com.asdasfa.jbs2bg.filtering.NameIdentity;
@@ -47,34 +44,16 @@ import com.asdasfa.jbs2bg.workbench.WorkbenchProjectFlow;
 public final class MorphsFeature
         implements WorkbenchFeature<MorphsFeature.Intent, MorphsFeature.Update, MorphsFeature.Effect> {
     private static final String NAME_COLUMN = "name";
-    private static final String NPC_SEARCH_COLUMN = "search";
     private static final String NPC_DISPLAY_NAME_COLUMN = "displayName";
     private static final String NPC_PLUGIN_COLUMN = "plugin";
-    private static final Duration TYPE_AHEAD_TIMEOUT = Duration.ofMillis(750);
 
     private final WorkbenchProjectFlow projectFlow;
-    private final Clock clock;
     private final RandomGenerator random;
-    private final FilteredView<CustomMorphTargetSnapshot, NameIdentity> view = new FilteredView<>(
-            List.of(FilterColumn.of(NAME_COLUMN, target -> target.getName().toLowerCase(Locale.ROOT))),
-            ProjectIdentities::customMorphTarget);
-    private final FilteredView<NpcMorphAssignmentSnapshot, NpcMorphAssignmentIdentity> npcView = new FilteredView<>(
-            List.of(FilterColumn.of(NPC_SEARCH_COLUMN, MorphsFeature::npcSearchText),
-                    FilterColumn.of(NPC_DISPLAY_NAME_COLUMN,
-                            npc -> npc.getDisplayName().toLowerCase(Locale.ROOT)),
-                    FilterColumn.of(NPC_PLUGIN_COLUMN, npc -> npc.getPluginName().toLowerCase(Locale.ROOT))),
-            ProjectIdentities::npcMorphAssignment);
-    private List<CustomMorphTargetSnapshot> sourceTargets = List.of();
-    private List<NpcMorphAssignmentSnapshot> sourceNpcs = List.of();
-    private String filterText = "";
-    private String npcFilterText = "";
+    private final FilteredView<CustomMorphTargetSnapshot, NameIdentity> view;
+    private final FilteredView<NpcMorphAssignmentSnapshot, NpcMorphAssignmentIdentity> npcView;
     private SortOrder sortOrder = SortOrder.NAME_ASCENDING;
     private NpcSortOrder npcSortOrder = NpcSortOrder.DISPLAY_NAME_ASCENDING;
     private Optional<NameIdentity> assignedSelection = Optional.empty();
-    private String typeAheadPrefix = "";
-    private Instant lastTypeAhead;
-    private String npcTypeAheadPrefix = "";
-    private Instant lastNpcTypeAhead;
     private long revision;
     private long nextEffectToken = 1;
     private Frame frame;
@@ -101,8 +80,26 @@ public final class MorphsFeature
      */
     MorphsFeature(WorkbenchProjectFlow projectFlow, Clock clock, RandomGenerator random) {
         this.projectFlow = Objects.requireNonNull(projectFlow, "projectFlow");
-        this.clock = Objects.requireNonNull(clock, "clock");
+        Clock requiredClock = Objects.requireNonNull(clock, "clock");
         this.random = Objects.requireNonNull(random, "random");
+        this.view = FilteredView.<CustomMorphTargetSnapshot, NameIdentity>builder(
+                List.of(FilterColumn.of(NAME_COLUMN, target -> target.getName().toLowerCase(Locale.ROOT))),
+                ProjectIdentities::customMorphTarget)
+                .searchText(CustomMorphTargetSnapshot::getName)
+                .initialSortOrder(List.of(SortKey.ascending(NAME_COLUMN)))
+                .typeAhead(requiredClock, CustomMorphTargetSnapshot::getName)
+                .build();
+        this.npcView = FilteredView.<NpcMorphAssignmentSnapshot, NpcMorphAssignmentIdentity>builder(
+                List.of(
+                        FilterColumn.of(NPC_DISPLAY_NAME_COLUMN,
+                                npc -> npc.getDisplayName().toLowerCase(Locale.ROOT)),
+                        FilterColumn.of(NPC_PLUGIN_COLUMN,
+                                npc -> npc.getPluginName().toLowerCase(Locale.ROOT))),
+                ProjectIdentities::npcMorphAssignment)
+                .searchText(MorphsFeature::npcSearchText)
+                .initialSortOrder(List.of(SortKey.ascending(NPC_DISPLAY_NAME_COLUMN)))
+                .typeAhead(requiredClock, NpcMorphAssignmentSnapshot::getDisplayName)
+                .build();
         reconcile(projectFlow.frame(), OutcomeKind.NONE, List.of());
     }
 
@@ -336,16 +333,14 @@ public final class MorphsFeature
 
     /** Applies case-insensitive contains filtering and permanently drops a hidden selection. */
     private Update changeFilter(String text) {
-        filterText = Objects.requireNonNull(text, "text");
-        applyFilter();
+        view.setTextFilter(Objects.requireNonNull(text, "text"));
         publish(frame.projectSequence(), OutcomeKind.NONE, List.of());
         return new Update(true, frame, OutcomeKind.NONE);
     }
 
     /** Filters NPCs across the five visible identity and metadata fields, dropping hidden selection. */
     private Update changeNpcFilter(String text) {
-        npcFilterText = Objects.requireNonNull(text, "text");
-        applyNpcFilter();
+        npcView.setTextFilter(Objects.requireNonNull(text, "text"));
         publish(frame.projectSequence(), OutcomeKind.NONE, List.of());
         return new Update(true, frame, OutcomeKind.NONE);
     }
@@ -368,80 +363,30 @@ public final class MorphsFeature
 
     /** Selects by a timed visible-order prefix; repeated identical characters cycle matching rows. */
     private Update typeAhead(char character) {
-        if (Character.isISOControl(character))
+        Optional<NameIdentity> previous = view.getSelection();
+        if (!view.typeAhead(character))
             return new Update(false, frame, OutcomeKind.NONE);
-        Instant now = clock.instant();
-        String typed = String.valueOf(character).toLowerCase(Locale.ROOT);
-        boolean expired = lastTypeAhead == null || now.isBefore(lastTypeAhead)
-                || Duration.between(lastTypeAhead, now).compareTo(TYPE_AHEAD_TIMEOUT) > 0;
-        boolean repeated = !expired && typeAheadPrefix.length() == 1 && typeAheadPrefix.equals(typed);
-        typeAheadPrefix = expired || repeated ? typed : typeAheadPrefix + typed;
-        lastTypeAhead = now;
-
-        List<CustomMorphTargetSnapshot> visible = view.visibleSet().getRows();
-        int start = repeated ? selectedIndex(visible) + 1 : 0;
-        for (int offset = 0; offset < visible.size(); offset++) {
-            CustomMorphTargetSnapshot candidate = visible.get((start + offset) % visible.size());
-            if (candidate.getName().toLowerCase(Locale.ROOT).startsWith(typeAheadPrefix)) {
-                Optional<NameIdentity> previous = view.getSelection();
-                view.select(ProjectIdentities.customMorphTarget(candidate));
-                boolean switched = npcView.getSelection().isPresent();
-                npcView.clearSelection();
-                if (switched || !previous.equals(view.getSelection()))
-                    assignedSelection = Optional.empty();
-                publish(frame.projectSequence(), OutcomeKind.NONE, List.of());
-                return new Update(true, frame, OutcomeKind.NONE);
-            }
+        boolean switched = npcView.getSelection().isPresent();
+        if (switched || !previous.equals(view.getSelection())) {
+            npcView.clearSelection();
+            assignedSelection = Optional.empty();
+            publish(frame.projectSequence(), OutcomeKind.NONE, frame.diagnostics());
         }
-        publish(frame.projectSequence(), OutcomeKind.NONE, List.of());
-        return new Update(false, frame, OutcomeKind.NONE);
-    }
-
-    /** Resolves the current selection inside one visible frame without retaining its row index. */
-    private int selectedIndex(List<CustomMorphTargetSnapshot> visible) {
-        Optional<NameIdentity> selected = view.getSelection();
-        if (selected.isEmpty())
-            return -1;
-        for (int index = 0; index < visible.size(); index++)
-            if (ProjectIdentities.customMorphTarget(visible.get(index)).equals(selected.orElseThrow()))
-                return index;
-        return -1;
+        return new Update(true, frame, OutcomeKind.NONE);
     }
 
     /** Selects an NPC by timed visible-order display-name prefix, cycling repeated characters. */
     private Update npcTypeAhead(char character) {
-        if (Character.isISOControl(character))
+        Optional<NpcMorphAssignmentIdentity> previous = npcView.getSelection();
+        if (!npcView.typeAhead(character))
             return new Update(false, frame, OutcomeKind.NONE);
-        Instant now = clock.instant();
-        String typed = String.valueOf(character).toLowerCase(Locale.ROOT);
-        boolean expired = lastNpcTypeAhead == null || now.isBefore(lastNpcTypeAhead)
-                || Duration.between(lastNpcTypeAhead, now).compareTo(TYPE_AHEAD_TIMEOUT) > 0;
-        boolean repeated = !expired && npcTypeAheadPrefix.length() == 1 && npcTypeAheadPrefix.equals(typed);
-        npcTypeAheadPrefix = expired || repeated ? typed : npcTypeAheadPrefix + typed;
-        lastNpcTypeAhead = now;
-
-        List<NpcMorphAssignmentSnapshot> visible = npcView.visibleSet().getRows();
-        int start = repeated ? selectedNpcIndex(visible) + 1 : 0;
-        for (int offset = 0; offset < visible.size(); offset++) {
-            NpcMorphAssignmentSnapshot candidate = visible.get((start + offset) % visible.size());
-            if (candidate.getDisplayName().toLowerCase(Locale.ROOT).startsWith(npcTypeAheadPrefix)) {
-                selectNpc(ProjectIdentities.npcMorphAssignment(candidate));
-                return new Update(true, frame, OutcomeKind.NONE);
-            }
+        boolean switched = view.getSelection().isPresent();
+        if (switched || !previous.equals(npcView.getSelection())) {
+            view.clearSelection();
+            assignedSelection = Optional.empty();
+            publish(frame.projectSequence(), OutcomeKind.NONE, frame.diagnostics());
         }
-        publish(frame.projectSequence(), OutcomeKind.NONE, List.of());
-        return new Update(false, frame, OutcomeKind.NONE);
-    }
-
-    /** Resolves current NPC selection in the visible order without retaining a row index. */
-    private int selectedNpcIndex(List<NpcMorphAssignmentSnapshot> visible) {
-        Optional<NpcMorphAssignmentIdentity> selected = npcView.getSelection();
-        if (selected.isEmpty())
-            return -1;
-        for (int index = 0; index < visible.size(); index++)
-            if (ProjectIdentities.npcMorphAssignment(visible.get(index)).equals(selected.orElseThrow()))
-                return index;
-        return -1;
+        return new Update(true, frame, OutcomeKind.NONE);
     }
 
     /** Captures the exact accepted visible identity set before requesting destructive confirmation. */
@@ -457,7 +402,7 @@ public final class MorphsFeature
 
     /** Captures the selected logical target before requesting destructive removal confirmation. */
     private Update requestRemove() {
-        CustomMorphTargetSnapshot target = selectedTarget();
+        CustomMorphTargetSnapshot target = view.selectedRow().orElse(null);
         if (target == null)
             return new Update(false, frame, OutcomeKind.NONE);
         NameIdentity identity = NameIdentity.of(target.getName());
@@ -515,7 +460,7 @@ public final class MorphsFeature
 
     /** Freezes the selected NPC's complete identity before removal confirmation. */
     private Update requestRemoveNpc() {
-        NpcMorphAssignmentSnapshot npc = selectedNpc();
+        NpcMorphAssignmentSnapshot npc = npcView.selectedRow().orElse(null);
         if (npc == null)
             return new Update(false, frame, OutcomeKind.NONE);
         NpcMorphAssignmentIdentity identity = ProjectIdentities.npcMorphAssignment(npc);
@@ -565,19 +510,14 @@ public final class MorphsFeature
         List<String> initialAssignments = presets.isEmpty() ? List.of()
                 : List.of(presets.get(random.nextInt(presets.size())).getName());
         ProjectOutcome outcome = projectFlow.apply(CustomMorphTargetEdits.create(name, initialAssignments));
-        sourceTargets = outcome.getSnapshot().getCustomMorphTargets();
-        sourceNpcs = outcome.getSnapshot().getNpcMorphAssignments();
         OutcomeKind kind = outcomeKind(outcome);
         if (kind == OutcomeKind.CHANGED || kind == OutcomeKind.UNCHANGED) {
             NameIdentity requested = NameIdentity.of(Objects.requireNonNull(name, "name").trim());
-            view.setRows(sourceTargets);
-            npcView.setRows(sourceNpcs);
-            applyFilter();
-            applyNpcFilter();
+            view.setRows(outcome.getSnapshot().getCustomMorphTargets());
+            npcView.setRows(outcome.getSnapshot().getNpcMorphAssignments());
             npcView.clearSelection();
             view.select(requested);
             assignedSelection = Optional.empty();
-            applySort();
         }
         publish(projectFlow.frame().sequence(), kind, outcome.getDiagnostics());
         return new Update(kind == OutcomeKind.CHANGED || kind == OutcomeKind.UNCHANGED, frame, kind);
@@ -587,16 +527,10 @@ public final class MorphsFeature
     private Update createNpc(CreateNpc create) {
         ProjectOutcome outcome = projectFlow.apply(NpcMorphAssignmentEdits.create(create.displayName(),
                 create.pluginName(), create.editorId(), create.race(), create.formId()));
-        sourceTargets = outcome.getSnapshot().getCustomMorphTargets();
-        sourceNpcs = outcome.getSnapshot().getNpcMorphAssignments();
         OutcomeKind kind = outcomeKind(outcome);
         if (kind == OutcomeKind.CHANGED || kind == OutcomeKind.UNCHANGED) {
-            view.setRows(sourceTargets);
-            applyFilter();
-            applySort();
-            npcView.setRows(sourceNpcs);
-            applyNpcFilter();
-            applyNpcSort();
+            view.setRows(outcome.getSnapshot().getCustomMorphTargets());
+            npcView.setRows(outcome.getSnapshot().getNpcMorphAssignments());
             NpcMorphAssignmentIdentity requested = new NpcMorphAssignmentIdentity(create.pluginName().trim(),
                     create.editorId().trim());
             view.clearSelection();
@@ -609,8 +543,8 @@ public final class MorphsFeature
 
     /** Adds one relationship to the selected Custom Morph Target or NPC Morph Assignment. */
     private Update assignSliderPreset(NameIdentity presetIdentity) {
-        CustomMorphTargetSnapshot target = selectedTarget();
-        NpcMorphAssignmentSnapshot npc = selectedNpc();
+        CustomMorphTargetSnapshot target = view.selectedRow().orElse(null);
+        NpcMorphAssignmentSnapshot npc = npcView.selectedRow().orElse(null);
         if (target == null && npc == null)
             return new Update(false, frame, OutcomeKind.NONE);
         String presetName = Objects.requireNonNull(presetIdentity, "presetIdentity").getName();
@@ -623,8 +557,8 @@ public final class MorphsFeature
 
     /** Assigns every Project Slider Preset to the selected Custom Morph Target or NPC Morph Assignment atomically. */
     private Update assignAllSliderPresets() {
-        CustomMorphTargetSnapshot target = selectedTarget();
-        NpcMorphAssignmentSnapshot npc = selectedNpc();
+        CustomMorphTargetSnapshot target = view.selectedRow().orElse(null);
+        NpcMorphAssignmentSnapshot npc = npcView.selectedRow().orElse(null);
         if (target == null && npc == null)
             return new Update(false, frame, OutcomeKind.NONE);
         List<String> presetNames = projectFlow.frame().snapshot().getSliderPresets().stream()
@@ -662,8 +596,8 @@ public final class MorphsFeature
 
     /** Captures both relationship endpoints before requesting destructive removal confirmation. */
     private Update requestRemoveAssignedSliderPreset() {
-        CustomMorphTargetSnapshot target = selectedTarget();
-        NpcMorphAssignmentSnapshot npc = selectedNpc();
+        CustomMorphTargetSnapshot target = view.selectedRow().orElse(null);
+        NpcMorphAssignmentSnapshot npc = npcView.selectedRow().orElse(null);
         if ((target == null && npc == null) || assignedSelection.isEmpty())
             return new Update(false, frame, OutcomeKind.NONE);
         NameIdentity presetIdentity = assignedSelection.orElseThrow();
@@ -696,8 +630,8 @@ public final class MorphsFeature
 
     /** Captures the selected Custom Morph Target or NPC Morph Assignment identity before confirmation. */
     private Update requestClearAssignments() {
-        CustomMorphTargetSnapshot target = selectedTarget();
-        NpcMorphAssignmentSnapshot npc = selectedNpc();
+        CustomMorphTargetSnapshot target = view.selectedRow().orElse(null);
+        NpcMorphAssignmentSnapshot npc = npcView.selectedRow().orElse(null);
         if (target == null && npc == null)
             return new Update(false, frame, OutcomeKind.NONE);
         List<String> names = target != null ? target.getSliderPresetNames() : npc.getSliderPresetNames();
@@ -729,42 +663,16 @@ public final class MorphsFeature
     /** Reconciles one Project outcome through the common immutable feature-publication path. */
     private Update reconcileOutcome(ProjectOutcome outcome) {
         Objects.requireNonNull(outcome, "outcome");
-        sourceTargets = outcome.getSnapshot().getCustomMorphTargets();
-        sourceNpcs = outcome.getSnapshot().getNpcMorphAssignments();
-        view.setRows(sourceTargets);
-        npcView.setRows(sourceNpcs);
-        applyFilter();
-        applyNpcFilter();
-        applySort();
-        applyNpcSort();
+        view.setRows(outcome.getSnapshot().getCustomMorphTargets());
+        npcView.setRows(outcome.getSnapshot().getNpcMorphAssignments());
         OutcomeKind kind = outcomeKind(outcome);
         publish(projectFlow.frame().sequence(), kind, outcome.getDiagnostics());
         return new Update(kind == OutcomeKind.CHANGED || kind == OutcomeKind.UNCHANGED, frame, kind);
     }
 
-    /** Resolves the current selection without retaining a row index or mutable model reference. */
-    private CustomMorphTargetSnapshot selectedTarget() {
-        if (view.getSelection().isEmpty())
-            return null;
-        NameIdentity selected = view.getSelection().orElseThrow();
-        return sourceTargets.stream()
-                .filter(target -> NameIdentity.of(target.getName()).equals(selected))
-                .findFirst().orElse(null);
-    }
-
-    /** Resolves current NPC selection by complete identity in the latest immutable source. */
-    private NpcMorphAssignmentSnapshot selectedNpc() {
-        if (npcView.getSelection().isEmpty())
-            return null;
-        NpcMorphAssignmentIdentity selected = npcView.getSelection().orElseThrow();
-        return sourceNpcs.stream()
-                .filter(npc -> ProjectIdentities.npcMorphAssignment(npc).equals(selected))
-                .findFirst().orElse(null);
-    }
-
     /** Builds Custom Morph Target relationship choices from the latest coherent Project snapshot. */
     private Optional<EditorFrame> editorFrame() {
-        CustomMorphTargetSnapshot target = selectedTarget();
+        CustomMorphTargetSnapshot target = view.selectedRow().orElse(null);
         if (target == null)
             return Optional.empty();
         RelationshipPresets presets = relationshipPresets(target.getSliderPresetNames());
@@ -773,7 +681,7 @@ public final class MorphsFeature
 
     /** Builds NPC relationship choices from the latest coherent Project snapshot. */
     private Optional<NpcEditorFrame> npcEditorFrame() {
-        NpcMorphAssignmentSnapshot npc = selectedNpc();
+        NpcMorphAssignmentSnapshot npc = npcView.selectedRow().orElse(null);
         if (npc == null)
             return Optional.empty();
         RelationshipPresets presets = relationshipPresets(npc.getSliderPresetNames());
@@ -805,50 +713,16 @@ public final class MorphsFeature
     /** Replaces rows from one coherent Project publication before exposing the next feature frame. */
     private void reconcile(WorkbenchProjectFlow.Frame projectFrame, OutcomeKind outcomeKind,
                            List<ProjectDiagnostic> diagnostics) {
-        sourceTargets = Objects.requireNonNull(projectFrame, "projectFrame").snapshot().getCustomMorphTargets();
-        sourceNpcs = projectFrame.snapshot().getNpcMorphAssignments();
-        view.setRows(sourceTargets);
-        npcView.setRows(sourceNpcs);
-        applyFilter();
-        applyNpcFilter();
-        applySort();
-        applyNpcSort();
+        Objects.requireNonNull(projectFrame, "projectFrame");
+        view.setRows(projectFrame.snapshot().getCustomMorphTargets());
+        npcView.setRows(projectFrame.snapshot().getNpcMorphAssignments());
         publish(projectFrame.sequence(), outcomeKind, diagnostics);
     }
 
-    /** Rebuilds the exact-value exclusion criterion whenever rows or retained query changes. */
-    private void applyFilter() {
-        String query = filterText.toLowerCase(Locale.ROOT);
-        if (query.isEmpty()) {
-            view.clearCriterion(NAME_COLUMN);
-            return;
-        }
-        List<String> hidden = sourceTargets.stream()
-                .map(CustomMorphTargetSnapshot::getName)
-                .filter(name -> !name.toLowerCase(Locale.ROOT).contains(query))
-                .map(name -> name.toLowerCase(Locale.ROOT))
-                .toList();
-        view.setCriterion(ColumnCriterion.hiding(NAME_COLUMN, hidden));
-    }
-
-    /** Applies one case-insensitive query to all NPC identity and metadata fields. */
-    private void applyNpcFilter() {
-        String query = npcFilterText.toLowerCase(Locale.ROOT);
-        if (query.isEmpty()) {
-            npcView.clearCriterion(NPC_SEARCH_COLUMN);
-            return;
-        }
-        List<String> hidden = sourceNpcs.stream()
-                .map(MorphsFeature::npcSearchText)
-                .filter(value -> !value.contains(query))
-                .toList();
-        npcView.setCriterion(ColumnCriterion.hiding(NPC_SEARCH_COLUMN, hidden));
-    }
-
-    /** @return lower-cased searchable values for one NPC without relying on its display name for identity */
+    /** @return searchable values for one NPC without relying on its display name for identity */
     private static String npcSearchText(NpcMorphAssignmentSnapshot npc) {
         return String.join(" ", npc.getDisplayName(), npc.getPluginName(), npc.getEditorId(), npc.getRace(),
-                npc.getFormId()).toLowerCase(Locale.ROOT);
+                npc.getFormId());
     }
 
     /** Applies the retained single-column order to the logical view. */
@@ -871,17 +745,18 @@ public final class MorphsFeature
     /** Commits one defensively owned immutable feature frame. */
     private void publish(long projectSequence, OutcomeKind outcomeKind, List<ProjectDiagnostic> diagnostics) {
         reconcileAssignedSelection();
-        frame = new Frame(++revision, projectSequence, view.visibleSet().getRows(), view.getSelection(), filterText,
-                sortOrder, editorFrame(), outcomeKind, diagnostics, npcView.visibleSet().getRows(),
-                npcView.getSelection(), npcFilterText, npcSortOrder, npcEditorFrame());
+        frame = new Frame(++revision, projectSequence, view.visibleSet().getRows(), view.getSelection(),
+                view.getTextFilter(), sortOrder, editorFrame(), outcomeKind, diagnostics,
+                npcView.visibleSet().getRows(), npcView.getSelection(), npcView.getTextFilter(), npcSortOrder,
+                npcEditorFrame());
     }
 
     /** Permanently drops an assigned-preset selection when its owner or relationship is no longer visible. */
     private void reconcileAssignedSelection() {
         if (assignedSelection.isEmpty())
             return;
-        CustomMorphTargetSnapshot target = selectedTarget();
-        NpcMorphAssignmentSnapshot npc = selectedNpc();
+        CustomMorphTargetSnapshot target = view.selectedRow().orElse(null);
+        NpcMorphAssignmentSnapshot npc = npcView.selectedRow().orElse(null);
         NameIdentity selected = assignedSelection.orElseThrow();
         List<String> names = target != null ? target.getSliderPresetNames()
                 : npc != null ? npc.getSliderPresetNames() : List.of();

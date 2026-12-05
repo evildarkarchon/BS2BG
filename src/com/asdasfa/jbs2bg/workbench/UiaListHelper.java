@@ -4,6 +4,7 @@ import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -11,7 +12,12 @@ import java.util.function.Supplier;
 
 import javafx.collections.ObservableList;
 import javafx.scene.Node;
+import javafx.scene.control.Control;
 import javafx.scene.control.ListView;
+import javafx.scene.control.MultipleSelectionModel;
+import javafx.scene.control.TableView;
+import javafx.scene.control.TextInputControl;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.Pane;
 
 /**
@@ -25,9 +31,13 @@ import javafx.scene.layout.Pane;
  *   <li><b>Empty-to-populated node replacement.</b> A ListView that was rendered empty keeps an empty virtualized
  *   accessibility subtree for the rest of its life, so a refill swaps in a fresh node (see
  *   {@link RefillingList}).</li>
+ *   <li><b>Identity-preserving selection reconciliation.</b> Re-selecting an already matching row tears down focus,
+ *   inline-edit carets, and UIA SelectionItem state, so selection syncs go through {@link #reconcileSelection}.</li>
+ *   <li><b>Uniform type-ahead filtering.</b> Printable, unmodified {@link KeyEvent#KEY_TYPED} events are forwarded
+ *   through {@link #installTypeAhead} while ignoring embedded {@link TextInputControl} editors.</li>
  * </ul>
  *
- * <p>Whether each workaround is still needed is not decided here; keeping both in one place makes a later retirement a
+ * <p>Whether each workaround is still needed is not decided here; keeping them in one place makes a later retirement a
  * one-place deletion. Single-Area workarounds (the rename edit lifecycle, slider-choice row reuse, the NPC Database
  * HelpText mirror) stay with their Area. Every method must be called on the JavaFX application thread when the
  * collection belongs to a live scene graph.</p>
@@ -91,6 +101,112 @@ public final class UiaListHelper {
         Node child = Objects.requireNonNull(build.apply(key), "built child");
         child.getProperties().put(CHILD_KEY, key);
         children.setAll(child);
+        return true;
+    }
+
+    /**
+     * Reconciles {@code listView}'s selection with {@code desired} by logical identity. When the current selection
+     * already points to the first matching index and equals the item stored there, this method returns {@code false}
+     * without touching the selection model, preserving the Windows UI Automation subtree, keyboard focus, and
+     * inline-edit caret. Otherwise it clears or calls {@code clearAndSelect} in one step and returns {@code true}.
+     *
+     * @param listView target list view
+     * @param desired  desired logical identity, or empty to clear selection
+     * @param identity extracts the logical identity from each item
+     * @param <T>      item type
+     * @param <K>      logical identity type
+     * @return {@code true} when the selection model was mutated, {@code false} on no-op
+     */
+    public static <T, K> boolean reconcileSelection(ListView<T> listView, Optional<K> desired,
+                                                    Function<? super T, ? extends K> identity) {
+        Objects.requireNonNull(listView, "listView");
+        Objects.requireNonNull(desired, "desired");
+        Objects.requireNonNull(identity, "identity");
+        return reconcileSelection(listView.getSelectionModel(), listView.getItems(), desired, identity);
+    }
+
+    /**
+     * Reconciles {@code tableView}'s selection with {@code desired} by logical identity. When the current selection
+     * already points to the first matching index and equals the item stored there, this method returns {@code false}
+     * without touching the selection model, preserving the Windows UI Automation subtree, keyboard focus, and caret.
+     * Otherwise it clears or calls {@code clearAndSelect} in one step and returns {@code true}.
+     *
+     * @param tableView target table view
+     * @param desired   desired logical identity, or empty to clear selection
+     * @param identity  extracts the logical identity from each row
+     * @param <T>       row type
+     * @param <K>       logical identity type
+     * @return {@code true} when the selection model was mutated, {@code false} on no-op
+     */
+    public static <T, K> boolean reconcileSelection(TableView<T> tableView, Optional<K> desired,
+                                                    Function<? super T, ? extends K> identity) {
+        Objects.requireNonNull(tableView, "tableView");
+        Objects.requireNonNull(desired, "desired");
+        Objects.requireNonNull(identity, "identity");
+        return reconcileSelection(tableView.getSelectionModel(), tableView.getItems(), desired, identity);
+    }
+
+    /**
+     * Installs a uniform {@link KeyEvent#KEY_TYPED} filter on {@code control} that forwards single printable,
+     * non-whitespace characters without Ctrl/Alt/Meta modifiers to {@code onTyped} and consumes the event. Events
+     * targeting a {@link TextInputControl} (such as an inline rename editor) are ignored without consuming so typing
+     * reaches the editor.
+     *
+     * @param control list or table control that receives keyboard type-ahead
+     * @param onTyped callback invoked with each eligible typed character
+     */
+    public static void installTypeAhead(Control control, Consumer<Character> onTyped) {
+        Objects.requireNonNull(control, "control");
+        Objects.requireNonNull(onTyped, "onTyped");
+        control.addEventFilter(KeyEvent.KEY_TYPED, event -> {
+            if (event.getTarget() instanceof TextInputControl)
+                return;
+            if (event.isControlDown() || event.isAltDown() || event.isMetaDown())
+                return;
+            String character = event.getCharacter();
+            if (character == null || character.length() != 1)
+                return;
+            char ch = character.charAt(0);
+            if (Character.isISOControl(ch) || Character.isWhitespace(ch))
+                return;
+            onTyped.accept(ch);
+            event.consume();
+        });
+    }
+
+    /** Shared selection reconciliation over a control's selection model and live item list. */
+    private static <T, K> boolean reconcileSelection(MultipleSelectionModel<T> selectionModel,
+                                                     ObservableList<T> items,
+                                                     Optional<K> desired,
+                                                     Function<? super T, ? extends K> identity) {
+        if (desired.isEmpty()) {
+            if (selectionModel.isEmpty())
+                return false;
+            selectionModel.clearSelection();
+            return true;
+        }
+        K desiredIdentity = desired.orElseThrow();
+        int targetIndex = -1;
+        for (int i = 0; i < items.size(); i++) {
+            if (Objects.equals(identity.apply(items.get(i)), desiredIdentity)) {
+                targetIndex = i;
+                break;
+            }
+        }
+        if (targetIndex < 0) {
+            if (selectionModel.isEmpty())
+                return false;
+            selectionModel.clearSelection();
+            return true;
+        }
+        int currentIndex = selectionModel.getSelectedIndex();
+        T currentItem = selectionModel.getSelectedItem();
+        if (currentIndex == targetIndex && currentItem != null
+                && Objects.equals(currentItem, items.get(targetIndex))
+                && Objects.equals(identity.apply(currentItem), desiredIdentity)) {
+            return false;
+        }
+        selectionModel.clearAndSelect(targetIndex);
         return true;
     }
 

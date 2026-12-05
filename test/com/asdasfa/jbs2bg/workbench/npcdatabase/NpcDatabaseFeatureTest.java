@@ -4,6 +4,7 @@ import static com.asdasfa.jbs2bg.data.SettingsTestSupport.emptySettings;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
@@ -11,9 +12,7 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneId;
 import java.time.ZoneOffset;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
@@ -195,68 +194,40 @@ class NpcDatabaseFeatureTest {
         assertEquals(1, feature.frame().sources().size());
     }
 
-    /** Repeated letters cycle only matching rows in the current filtered and sorted view. */
+    /** Type-ahead follows the current filtered, sorted view and rejects misses or whitespace without publishing. */
     @Test
-    void typeAheadCyclesVisibleMatchesInSortedOrder() throws Exception {
+    void typeAheadSelectsVisibleSortedRowAndRejectsMissesAndWhitespace() throws Exception {
         Path source = temporaryDirectory.resolve("names.txt");
         Files.writeString(source, "Master.esm | Alina | First | NordRace | 000001\n"
                 + "Master.esm | Amber | Second | NordRace | 000002\n"
                 + "Master.esm | Ash | Third | NordRace | 000003\n"
                 + "Master.esm | Beryl | Fourth | NordRace | 000004\n");
-        MutableClock clock = new MutableClock(START);
-        NpcDatabaseFeature feature = feature(clock);
+        NpcDatabaseFeature feature = feature();
         feature.commitSource(NpcDatabaseSourceReader.read(source));
         feature.dispatch(new NpcDatabaseFeature.SetCriterion(ColumnCriterion.hiding("Name", List.of("Amber"))));
         feature.dispatch(new NpcDatabaseFeature.ChangeSort(List.of(SortKey.descending("Name"))));
 
         assertEquals("Ash", typeAhead(feature, 'A'));
-        clock.advance(Duration.ofMillis(100));
         assertEquals("Alina", typeAhead(feature, 'a'));
-        clock.advance(Duration.ofMillis(100));
-        assertEquals("Ash", typeAhead(feature, 'a'));
-    }
 
-    /** A later key starts a fresh prefix instead of cycling from an old selected match. */
-    @Test
-    void typeAheadResetsAfterSevenHundredFiftyMilliseconds() throws Exception {
-        Path source = temporaryDirectory.resolve("names.txt");
-        Files.writeString(source, "Master.esm | Alina | First | NordRace | 000001\n"
-                + "Master.esm | Amber | Second | NordRace | 000002\n");
-        MutableClock clock = new MutableClock(START);
-        NpcDatabaseFeature feature = feature(clock);
-        feature.commitSource(NpcDatabaseSourceReader.read(source));
+        NpcDatabaseFeature.Frame beforeMiss = feature.frame();
+        NpcDatabaseFeature.Update miss = feature.dispatch(new NpcDatabaseFeature.TypeAhead('z'));
+        assertFalse(miss.accepted());
+        assertSame(beforeMiss, miss.frame());
+        NpcDatabaseFeature.Update space = feature.dispatch(new NpcDatabaseFeature.TypeAhead(' '));
+        assertFalse(space.accepted());
+        assertSame(beforeMiss, space.frame());
 
-        assertEquals("Alina", typeAhead(feature, 'a'));
-        clock.advance(Duration.ofMillis(100));
-        assertEquals("Amber", typeAhead(feature, 'a'));
-        clock.advance(Duration.ofMillis(800).plusNanos(1));
-        assertEquals("Alina", typeAhead(feature, 'a'));
-    }
-
-    /**
-     * The prefix expires only once the injected clock moves more than 750 ms past the previous key: at exactly 750 ms
-     * a letter still extends the prefix, and one nanosecond later it starts a new one.
-     */
-    @Test
-    void typeAheadPrefixExpiresOnlyAfterTheTimeoutOnTheInjectedClock() throws Exception {
-        Path source = temporaryDirectory.resolve("names.txt");
-        Files.writeString(source, "Master.esm | Alina | First | NordRace | 000001\n"
-                + "Master.esm | Amber | Second | NordRace | 000002\n"
-                + "Master.esm | Beryl | Third | NordRace | 000003\n");
-        MutableClock clock = new MutableClock(START);
-        NpcDatabaseFeature feature = feature(clock);
-        feature.commitSource(NpcDatabaseSourceReader.read(source));
-
-        assertEquals("Alina", typeAhead(feature, 'a'));
-        clock.advance(Duration.ofMillis(750));
-        assertEquals("Amber", typeAhead(feature, 'm'));
-        clock.advance(Duration.ofMillis(750).plusNanos(1));
         assertEquals("Beryl", typeAhead(feature, 'b'));
+        NpcDatabaseFeature.Frame beforeSame = feature.frame();
+        NpcDatabaseFeature.Update same = feature.dispatch(new NpcDatabaseFeature.TypeAhead('b'));
+        assertTrue(same.accepted());
+        assertSame(beforeSame, same.frame());
     }
 
     /**
-     * The production clock is monotonic ticker time: the 750 ms boundary holds on the ticker exactly as on the test
-     * clock, so a wall-clock adjustment between keys can neither expire nor extend a prefix.
+     * The production clock is monotonic ticker time: the 750 ms boundary holds on the ticker, so a wall-clock
+     * adjustment between keys can neither expire nor extend a prefix.
      */
     @Test
     void typeAheadExpiryHoldsOnTheMonotonicProductionClock() throws Exception {
@@ -272,32 +243,10 @@ class NpcDatabaseFeatureTest {
         ticker.addAndGet(Duration.ofMillis(750).toNanos());
         assertEquals("Amber", typeAhead(feature, 'm'));
         ticker.addAndGet(Duration.ofMillis(750).plusNanos(1).toNanos());
-        assertEquals("Beryl", typeAhead(feature, 'b'));
-    }
-
-    /**
-     * Under a fixed clock no keystroke ever expires the prefix, so the same keys always select the same rows: letters
-     * extend the prefix, a repeated single letter cycles, and an unmatched extension restarts from that letter.
-     */
-    @Test
-    void typeAheadIsDeterministicUnderAFixedClock() throws Exception {
-        Path source = temporaryDirectory.resolve("names.txt");
-        Files.writeString(source, "Master.esm | Alina | First | NordRace | 000001\n"
-                + "Master.esm | Amber | Second | NordRace | 000002\n"
-                + "Master.esm | Beryl | Third | NordRace | 000003\n"
-                + "Master.esm | Bran | Fourth | NordRace | 000004\n");
-        List<List<String>> runs = new ArrayList<>();
-        for (int run = 0; run < 2; run++) {
-            NpcDatabaseFeature feature = feature();
-            feature.commitSource(NpcDatabaseSourceReader.read(source));
-            List<String> selections = new ArrayList<>();
-            for (char typed : "ambbb".toCharArray())
-                selections.add(typeAhead(feature, typed));
-            runs.add(selections);
-        }
-
-        assertEquals(List.of("Alina", "Amber", "Amber", "Beryl", "Bran"), runs.getFirst());
-        assertEquals(runs.getFirst(), runs.getLast());
+        assertEquals("Alina", typeAhead(feature, 'a'));
+        ticker.addAndGet(Duration.ofMillis(750).plusNanos(1).toNanos());
+        assertFalse(feature.dispatch(new NpcDatabaseFeature.TypeAhead('m')).accepted());
+        assertEquals("Alina", feature.frame().selectedRow().orElseThrow().getName());
     }
 
     /**
@@ -343,38 +292,5 @@ class NpcDatabaseFeatureTest {
     private static String typeAhead(NpcDatabaseFeature feature, char typed) {
         return feature.dispatch(new NpcDatabaseFeature.TypeAhead(typed)).frame().selectedRow()
                 .map(NPC::getName).orElseThrow();
-    }
-
-    /** Minimal deterministic clock used to cross the type-ahead timeout without sleeping. */
-    private static final class MutableClock extends Clock {
-        private Instant now;
-
-        /** Creates the clock at one stable instant. */
-        private MutableClock(Instant now) {
-            this.now = now;
-        }
-
-        /** Advances the instant monotonically for one interaction step. */
-        private void advance(Duration duration) {
-            now = now.plus(duration);
-        }
-
-        /** {@inheritDoc} */
-        @Override
-        public ZoneId getZone() {
-            return ZoneOffset.UTC;
-        }
-
-        /** {@inheritDoc} */
-        @Override
-        public Clock withZone(ZoneId zone) {
-            return this;
-        }
-
-        /** {@inheritDoc} */
-        @Override
-        public Instant instant() {
-            return now;
-        }
     }
 }

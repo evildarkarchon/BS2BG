@@ -320,14 +320,7 @@ public final class SettingsArea implements WorkbenchArea, AutoCloseable {
         try {
             settingsProfileChoice.setValue(frame.profile());
             UiaListHelper.setAllIfChanged(settingsEntryList.getItems(), frame.entries());
-            SettingsFeature.EntryFrame selected = settingsEntryList.getSelectionModel().getSelectedItem();
-            String selectedName = selected == null ? null : selected.name();
-            if (!Objects.equals(selectedName, frame.selection().orElse(null))) {
-                settingsEntryList.getSelectionModel().clearSelection();
-                frame.selection().ifPresent(name -> settingsEntryList.getItems().stream()
-                        .filter(entry -> entry.name().equals(name)).findFirst()
-                        .ifPresent(entry -> settingsEntryList.getSelectionModel().select(entry)));
-            }
+            UiaListHelper.reconcileSelection(settingsEntryList, frame.selection(), SettingsFeature.EntryFrame::name);
             frame.editor().ifPresentOrElse(editor -> {
                 settingsEntryNameInput.setText(editor.name());
                 settingsSmallInput.setText(editor.small());

@@ -40,7 +40,6 @@ import javafx.scene.control.ListView;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.SelectionMode;
 import javafx.scene.control.TextField;
-import javafx.scene.control.TextInputControl;
 import javafx.scene.image.ImageView;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
@@ -725,13 +724,7 @@ public final class MorphsArea implements WorkbenchArea {
                                 ? new MorphsFeature.ClearSelection()
                                 : new MorphsFeature.Select(NameIdentity.of(selected.getName())));
                 });
-        customMorphTargetList.addEventFilter(KeyEvent.KEY_TYPED, event -> {
-            if (!(event.getTarget() instanceof TextInputControl) && event.getCharacter().length() == 1
-                    && !event.isControlDown() && !event.isAltDown()) {
-                dispatch(new MorphsFeature.TypeAhead(event.getCharacter().charAt(0)));
-                event.consume();
-            }
-        });
+        UiaListHelper.installTypeAhead(customMorphTargetList, ch -> dispatch(new MorphsFeature.TypeAhead(ch)));
     }
 
     /** Describes the Morphs line emitted even when a target or NPC has no Slider Preset assignments. */
@@ -774,13 +767,7 @@ public final class MorphsArea implements WorkbenchArea {
                                 : new MorphsFeature.SelectNpc(new NpcMorphAssignmentIdentity(
                                         selected.getPluginName(), selected.getEditorId())));
                 });
-        npcMorphAssignmentList.addEventFilter(KeyEvent.KEY_TYPED, event -> {
-            if (!(event.getTarget() instanceof TextInputControl) && event.getCharacter().length() == 1
-                    && !event.isControlDown() && !event.isAltDown()) {
-                dispatch(new MorphsFeature.NpcTypeAhead(event.getCharacter().charAt(0)));
-                event.consume();
-            }
-        });
+        UiaListHelper.installTypeAhead(npcMorphAssignmentList, ch -> dispatch(new MorphsFeature.NpcTypeAhead(ch)));
     }
 
     /**
@@ -801,26 +788,10 @@ public final class MorphsArea implements WorkbenchArea {
             npcMorphAssignmentFilter.setText(frame.npcFilterText());
             npcMorphAssignmentSort.setValue(frame.npcSortOrder());
             npcMorphAssignmentItems.reconcile(frame.visibleNpcs());
-            CustomMorphTargetSnapshot selectedTarget = customMorphTargetList.getSelectionModel().getSelectedItem();
-            Optional<NameIdentity> currentTarget = selectedTarget == null ? Optional.empty()
-                    : Optional.of(NameIdentity.of(selectedTarget.getName()));
-            if (!currentTarget.equals(frame.selection())) {
-                customMorphTargetList.getSelectionModel().clearSelection();
-                frame.selection().ifPresent(identity -> customMorphTargetList.getItems().stream()
-                        .filter(target -> NameIdentity.of(target.getName()).equals(identity))
-                        .findFirst().ifPresent(customMorphTargetList.getSelectionModel()::select));
-            }
-            NpcMorphAssignmentSnapshot selectedNpc = npcMorphAssignmentList.getSelectionModel().getSelectedItem();
-            Optional<NpcMorphAssignmentIdentity> currentNpc = selectedNpc == null ? Optional.empty()
-                    : Optional.of(new NpcMorphAssignmentIdentity(
-                            selectedNpc.getPluginName(), selectedNpc.getEditorId()));
-            if (!currentNpc.equals(frame.npcSelection())) {
-                npcMorphAssignmentList.getSelectionModel().clearSelection();
-                frame.npcSelection().ifPresent(identity -> npcMorphAssignmentList.getItems().stream()
-                        .filter(npc -> new NpcMorphAssignmentIdentity(
-                                npc.getPluginName(), npc.getEditorId()).equals(identity))
-                        .findFirst().ifPresent(npcMorphAssignmentList.getSelectionModel()::select));
-            }
+            UiaListHelper.reconcileSelection(customMorphTargetList, frame.selection(),
+                    target -> NameIdentity.of(target.getName()));
+            UiaListHelper.reconcileSelection(npcMorphAssignmentList, frame.npcSelection(),
+                    npc -> new NpcMorphAssignmentIdentity(npc.getPluginName(), npc.getEditorId()));
 
             boolean validationVisible = !frame.diagnostics().isEmpty();
             morphsInfoBar.setManaged(validationVisible);
@@ -920,10 +891,8 @@ public final class MorphsArea implements WorkbenchArea {
                 morphTargetOutputStatusText.setAccessibleText(outputStatus);
             }
             assignedMorphSliderPresetItems.reconcile(assignedPresets);
-            assignedMorphSliderPresetList.getSelectionModel().clearSelection();
-            assignedPresetSelection.ifPresent(identity -> assignedMorphSliderPresetList.getItems().stream()
-                    .filter(preset -> NameIdentity.of(preset.getName()).equals(identity))
-                    .findFirst().ifPresent(assignedMorphSliderPresetList.getSelectionModel()::select));
+            UiaListHelper.reconcileSelection(assignedMorphSliderPresetList, assignedPresetSelection,
+                    preset -> NameIdentity.of(preset.getName()));
             SliderPresetSnapshot availableSelection = availableMorphSliderPreset.getValue();
             UiaListHelper.setAllIfChanged(availableMorphSliderPreset.getItems(), availablePresets);
             if (availableSelection == null || availablePresets.stream()

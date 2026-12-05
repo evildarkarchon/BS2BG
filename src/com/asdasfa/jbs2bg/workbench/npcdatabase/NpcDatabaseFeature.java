@@ -2,13 +2,10 @@ package com.asdasfa.jbs2bg.workbench.npcdatabase;
 
 import java.nio.file.Path;
 import java.time.Clock;
-import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -42,21 +39,18 @@ import com.asdasfa.jbs2bg.workbench.WorkbenchProjectFlow;
  */
 public final class NpcDatabaseFeature
         implements WorkbenchFeature<NpcDatabaseFeature.Intent, NpcDatabaseFeature.Update, NpcDatabaseFeature.Effect> {
-    private static final Duration TYPE_AHEAD_TIMEOUT = Duration.ofMillis(750);
 
     private final LinkedHashMap<Path, List<NPC>> sourceRows = new LinkedHashMap<>();
-    private final FilteredView<NPC, NpcMorphAssignmentIdentity> view = new FilteredView<>(
-            NpcTableColumns.npcDatabase(), ProjectIdentities::npcDatabaseEntry);
+    private final FilteredView<NPC, NpcMorphAssignmentIdentity> view;
     private final List<NpcDatabaseSourceReader.Diagnostic> diagnostics = new ArrayList<>();
     private final WorkbenchProjectFlow projectFlow;
-    private final Clock clock;
     private final RandomGenerator random;
+    private List<Source> sources = List.of();
+    private Map<NpcMorphAssignmentIdentity, Path> rowSources = Map.of();
     private Optional<Path> selectedSource = Optional.empty();
     private Optional<PromotionReport> promotionReport = Optional.empty();
     private Optional<NpcMorphAssignmentIdentity> returnAssignment = Optional.empty();
     private boolean assignRandom;
-    private String typeAheadPrefix = "";
-    private Instant lastTypeAheadAt;
     private Effect pendingConfirmation;
     private long nextToken = 1;
     private long revision;
@@ -127,7 +121,10 @@ public final class NpcDatabaseFeature
      */
     NpcDatabaseFeature(WorkbenchProjectFlow projectFlow, Clock clock, RandomGenerator random) {
         this.projectFlow = Objects.requireNonNull(projectFlow, "projectFlow");
-        this.clock = Objects.requireNonNull(clock, "clock");
+        this.view = FilteredView.<NPC, NpcMorphAssignmentIdentity>builder(
+                NpcTableColumns.npcDatabase(), ProjectIdentities::npcDatabaseEntry)
+                .typeAhead(Objects.requireNonNull(clock, "clock"), NPC::getName)
+                .build();
         this.random = Objects.requireNonNull(random, "random");
         publish();
     }
@@ -419,8 +416,10 @@ public final class NpcDatabaseFeature
     Frame commitSource(NpcDatabaseSourceReader.ReadResult result) {
         NpcDatabaseSourceReader.ReadResult required = Objects.requireNonNull(result, "result");
         Path source = normalize(required.source());
-        if (required.status() == NpcDatabaseSourceReader.Status.ACCEPTED)
+        if (required.status() == NpcDatabaseSourceReader.Status.ACCEPTED) {
             sourceRows.put(source, required.rows());
+            rebuildSourceCatalog();
+        }
         diagnostics.addAll(required.diagnostics());
         publish();
         return frame;
@@ -466,6 +465,7 @@ public final class NpcDatabaseFeature
             return;
         if (selectedSource.filter(normalized::equals).isPresent())
             selectedSource = Optional.empty();
+        rebuildSourceCatalog();
         publish();
     }
 
@@ -482,6 +482,7 @@ public final class NpcDatabaseFeature
         for (Map.Entry<Path, List<NPC>> source : sourceRows.entrySet())
             source.setValue(source.getValue().stream()
                     .filter(row -> !frozen.contains(ProjectIdentities.npcDatabaseEntry(row))).toList());
+        rebuildSourceCatalog();
         publish();
     }
 
@@ -526,8 +527,6 @@ public final class NpcDatabaseFeature
         promotionReport = Optional.empty();
         returnAssignment = Optional.empty();
         view.clearSelection();
-        typeAheadPrefix = "";
-        lastTypeAheadAt = null;
         publish();
         return new Update(true, frame);
     }
@@ -537,49 +536,15 @@ public final class NpcDatabaseFeature
      * matching characters cycle rows; a gap over 750 ms on the injected clock starts a new prefix.
      *
      * @param typed one printable non-whitespace character from the catalog table
-     * @return the latest frame, unchanged when no visible name matches
+     * @return an accepted update when a visible row matched, or an unaccepted unchanged update otherwise
      */
     private Update typeAhead(char typed) {
-        if (Character.isISOControl(typed) || Character.isWhitespace(typed))
-            return new Update(true, frame);
-        String character = Character.toString(typed).toLowerCase(Locale.ROOT);
-        Instant now = clock.instant();
-        boolean expired = lastTypeAheadAt == null || now.isBefore(lastTypeAheadAt)
-                || Duration.between(lastTypeAheadAt, now).compareTo(TYPE_AHEAD_TIMEOUT) > 0;
-        boolean repeated = !expired && typeAheadPrefix.equals(character);
-        typeAheadPrefix = expired || repeated ? character : typeAheadPrefix + character;
-        lastTypeAheadAt = now;
-        if (!selectByPrefix(typeAheadPrefix, repeated)) {
-            typeAheadPrefix = character;
-            selectByPrefix(character, false);
-        }
+        Optional<NpcMorphAssignmentIdentity> previous = view.getSelection();
+        if (!view.typeAhead(typed))
+            return new Update(false, frame);
+        if (!previous.equals(view.getSelection()))
+            publish();
         return new Update(true, frame);
-    }
-
-    /** Resolves the next prefix match by logical identity without changing filter or sort state. */
-    private boolean selectByPrefix(String prefix, boolean cycle) {
-        List<NPC> visible = view.visibleSet().getRows();
-        if (visible.isEmpty())
-            return false;
-        int start = 0;
-        if (cycle && view.getSelection().isPresent()) {
-            NpcMorphAssignmentIdentity selected = view.getSelection().orElseThrow();
-            for (int index = 0; index < visible.size(); index++) {
-                if (ProjectIdentities.npcDatabaseEntry(visible.get(index)).equals(selected)) {
-                    start = index + 1;
-                    break;
-                }
-            }
-        }
-        for (int offset = 0; offset < visible.size(); offset++) {
-            NPC row = visible.get((start + offset) % visible.size());
-            if (row.getName().toLowerCase(Locale.ROOT).startsWith(prefix)) {
-                view.select(ProjectIdentities.npcDatabaseEntry(row));
-                publish();
-                return true;
-            }
-        }
-        return false;
     }
 
     /**
@@ -619,24 +584,28 @@ public final class NpcDatabaseFeature
         publish();
     }
 
-    /** Rebuilds source attribution and one coherent immutable view publication. */
-    private void publish() {
+    /** Recomputes first-wins identity ownership from imported sources and replaces the view's rows. */
+    private void rebuildSourceCatalog() {
         LinkedHashMap<NpcMorphAssignmentIdentity, NPC> winners = new LinkedHashMap<>();
         LinkedHashMap<NpcMorphAssignmentIdentity, Path> owners = new LinkedHashMap<>();
-        List<Source> sources = new ArrayList<>();
+        List<Source> updatedSources = new ArrayList<>();
         for (Map.Entry<Path, List<NPC>> source : sourceRows.entrySet()) {
-            sources.add(new Source(source.getKey(), source.getValue().size()));
+            updatedSources.add(new Source(source.getKey(), source.getValue().size()));
             for (NPC row : source.getValue()) {
                 NpcMorphAssignmentIdentity identity = ProjectIdentities.npcDatabaseEntry(row);
                 if (winners.putIfAbsent(identity, row) == null)
                     owners.put(identity, source.getKey());
             }
         }
-        List<NPC> rows = List.copyOf(winners.values());
-        view.setRows(rows);
-        Optional<NPC> selected = view.getSelection().map(winners::get);
-        frame = new Frame(++revision, sources, rows, view.visibleSet().getRows(), selectedSource,
-                selected, diagnostics, view.getCriteria(), view.getSortOrder(), owners, assignRandom,
+        sources = List.copyOf(updatedSources);
+        rowSources = Map.copyOf(owners);
+        view.setRows(List.copyOf(winners.values()));
+    }
+
+    /** Commits one coherent immutable view publication from current source and view state. */
+    private void publish() {
+        frame = new Frame(++revision, sources, view.getRows(), view.visibleSet().getRows(), selectedSource,
+                view.selectedRow(), diagnostics, view.getCriteria(), view.getSortOrder(), rowSources, assignRandom,
                 promotionReport);
     }
 

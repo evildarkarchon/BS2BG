@@ -2,9 +2,7 @@ package com.asdasfa.jbs2bg.workbench.templates;
 
 import java.nio.file.Path;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -359,38 +357,53 @@ class TemplatesFeatureTest {
     }
 
     /**
-     * Sorting retains the selected identity while repeated-character type-ahead cycles the visible sorted matches and
-     * starts a fresh prefix after the accepted timeout.
+     * Sorting retains the selected identity while type-ahead follows the visible sorted order, preserves diagnostics,
+     * and rejects misses or whitespace without publishing a new revision.
      */
     @Test
-    void typeAheadUsesVisibleSortedOrderAndResetsAfterSevenHundredFiftyMilliseconds() {
+    void typeAheadUsesVisibleSortedOrderPreservesDiagnosticsAndRejectsMisses() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
                 ProjectSessions.create(settings::snapshot));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.create("Beta"));
         projectFlow.apply(SliderPresetEdits.create("Bravo"));
-        MutableClock clock = new MutableClock(Instant.parse("2026-08-31T12:00:00Z"));
-        TemplatesFeature feature = new TemplatesFeature(projectFlow, settings::snapshot, clock);
+        TemplatesFeature feature = new TemplatesFeature(projectFlow, settings::snapshot,
+                Clock.fixed(Instant.parse("2026-08-31T12:00:00Z"), ZoneOffset.UTC));
         feature.dispatch(new TemplatesFeature.Select(NameIdentity.of("Alpha")));
 
         TemplatesFeature.Update sorted = feature.dispatch(
                 new TemplatesFeature.ChangeSort(TemplatesFeature.SortOrder.NAME_DESCENDING));
-
         assertEquals(List.of("Bravo", "Beta", "Alpha"), names(sorted.frame().visiblePresets()));
         assertEquals(NameIdentity.of("Alpha"), sorted.frame().selection().orElseThrow());
 
-        assertEquals(NameIdentity.of("Bravo"), feature.dispatch(new TemplatesFeature.TypeAhead('b'))
-                .frame().selection().orElseThrow());
-        assertEquals(NameIdentity.of("Beta"), feature.dispatch(new TemplatesFeature.TypeAhead('b'))
-                .frame().selection().orElseThrow());
-        clock.advance(Duration.ofMillis(751));
-        assertEquals(NameIdentity.of("Alpha"), feature.dispatch(new TemplatesFeature.TypeAhead('a'))
-                .frame().selection().orElseThrow());
+        // Trigger a durable diagnostic and verify type-ahead misses and matches both preserve it.
+        TemplatesFeature.Update rejected = feature.dispatch(new TemplatesFeature.SetChoiceRange("Waist", 90, 10));
+        assertFalse(rejected.frame().diagnostics().isEmpty());
+
+        TemplatesFeature.Update miss = feature.dispatch(new TemplatesFeature.TypeAhead('z'));
+        assertFalse(miss.accepted());
+        assertSame(rejected.frame(), miss.frame());
+        TemplatesFeature.Update space = feature.dispatch(new TemplatesFeature.TypeAhead(' '));
+        assertFalse(space.accepted());
+        assertSame(rejected.frame(), space.frame());
+
+        TemplatesFeature.Update firstB = feature.dispatch(new TemplatesFeature.TypeAhead('b'));
+        assertTrue(firstB.accepted());
+        assertEquals(NameIdentity.of("Bravo"), firstB.frame().selection().orElseThrow());
+        assertEquals(rejected.frame().diagnostics(), firstB.frame().diagnostics());
+
+        TemplatesFeature.Update secondB = feature.dispatch(new TemplatesFeature.TypeAhead('b'));
+        assertTrue(secondB.accepted());
+        assertEquals(NameIdentity.of("Beta"), secondB.frame().selection().orElseThrow());
+        assertEquals(rejected.frame().diagnostics(), secondB.frame().diagnostics());
     }
 
-    /** A type-ahead selection must release the previous preset's inspector-owned gang lock. */
+    /**
+     * Moving selection by type-ahead releases the previous preset's gang lock and rename draft, whereas re-matching
+     * the already-selected preset keeps them intact without publishing a redundant revision.
+     */
     @Test
-    void typeAheadSelectionClearsThePreviousPresetGangMode() {
+    void typeAheadSelectionClearsThePreviousPresetGangAndRenameOnlyWhenSelectionChanges() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
                 ProjectSessions.create(settings::snapshot));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
@@ -399,10 +412,19 @@ class TemplatesFeatureTest {
                 Clock.fixed(Instant.parse("2026-08-31T12:00:00Z"), ZoneOffset.UTC));
         feature.dispatch(new TemplatesFeature.Select(NameIdentity.of("Alpha")));
         feature.dispatch(new TemplatesFeature.ToggleGang(TemplatesFeature.GangMode.ALL, true));
+        feature.dispatch(new TemplatesFeature.BeginRename());
+        TemplatesFeature.Frame beforeSame = feature.frame();
+
+        TemplatesFeature.Update same = feature.dispatch(new TemplatesFeature.TypeAhead('a'));
+        assertTrue(same.accepted());
+        assertSame(beforeSame, same.frame());
+        assertTrue(same.frame().rename().isPresent());
+        assertTrue(same.frame().editor().orElseThrow().gang().rowsLocked());
 
         TemplatesFeature.Update selected = feature.dispatch(new TemplatesFeature.TypeAhead('b'));
-
+        assertTrue(selected.accepted());
         assertEquals(NameIdentity.of("Beta"), selected.frame().selection().orElseThrow());
+        assertTrue(selected.frame().rename().isEmpty());
         assertTrue(selected.frame().editor().orElseThrow().gang().activeMode().isEmpty());
         assertFalse(selected.frame().editor().orElseThrow().gang().rowsLocked());
     }
@@ -605,41 +627,6 @@ class TemplatesFeatureTest {
     private static TemplatesFeature.ChoiceFrame choiceNamed(TemplatesFeature.Frame frame, String name) {
         return frame.editor().orElseThrow().choices().stream()
                 .filter(choice -> choice.name().equalsIgnoreCase(name)).findFirst().orElseThrow();
-    }
-
-    /**
-     * Minimal deterministic clock used to cross the type-ahead timeout without sleeping.
-     */
-    private static final class MutableClock extends Clock {
-        private Instant now;
-
-        /** Creates the clock at one stable instant. */
-        private MutableClock(Instant now) {
-            this.now = now;
-        }
-
-        /** Advances the instant monotonically for one interaction step. */
-        private void advance(Duration duration) {
-            now = now.plus(duration);
-        }
-
-        /** {@inheritDoc} */
-        @Override
-        public ZoneId getZone() {
-            return ZoneOffset.UTC;
-        }
-
-        /** {@inheritDoc} */
-        @Override
-        public Clock withZone(ZoneId zone) {
-            return this;
-        }
-
-        /** {@inheritDoc} */
-        @Override
-        public Instant instant() {
-            return now;
-        }
     }
 
     /**
