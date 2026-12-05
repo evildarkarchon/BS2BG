@@ -14,6 +14,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.io.TempDir;
 import com.asdasfa.jbs2bg.data.Settings;
 import com.asdasfa.jbs2bg.data.SettingsTestSupport;
 import com.asdasfa.jbs2bg.presentation.OutputArtifact;
+import com.asdasfa.jbs2bg.presentation.OutputArtifactPublisherTest;
 import com.asdasfa.jbs2bg.project.CustomMorphTargetEdits;
 import com.asdasfa.jbs2bg.project.ProjectSessions;
 import com.asdasfa.jbs2bg.project.SliderChoiceSnapshot;
@@ -590,5 +592,104 @@ class OutputFeatureTest {
         assertEquals(List.of("CUSTOM_MORPH_TARGET_WITHOUT_PRESET"), attempt.diagnostics().stream()
                 .map(JobCoordinator.Diagnostic::code).toList());
         assertEquals(List.of("Generated Output published"), attempt.effectsCommitted());
+    }
+
+    /**
+     * Output Export cancellation while another process holds the destination lock cancels promptly on Windows and
+     * leaves prior output files untouched.
+     */
+    @Test
+    void exportCanBeCancelledWhileWaitingForTheDirectoryLock() throws Exception {
+        Path settingsDirectory = Files.createDirectories(temporaryDirectory.resolve("settings"));
+        Path exportDirectory = Files.createDirectories(temporaryDirectory.resolve("export"));
+        Path priorTemplates = exportDirectory.resolve("templates.ini");
+        Path priorMorphs = exportDirectory.resolve("morphs.ini");
+        Files.writeString(priorTemplates, "prior-templates");
+        Files.writeString(priorMorphs, "prior-morphs");
+        byte[] templatesBefore = Files.readAllBytes(priorTemplates);
+        byte[] morphsBefore = Files.readAllBytes(priorMorphs);
+
+        Path ready = temporaryDirectory.resolve("holder.ready");
+        Path release = temporaryDirectory.resolve("holder.release");
+        String javaName = System.getProperty("os.name", "").startsWith("Windows") ? "java.exe" : "java";
+        String javaExecutable = Path.of(System.getProperty("java.home"), "bin", javaName).toString();
+        String testClassPath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+        Process holder = new ProcessBuilder(javaExecutable, "-cp", testClassPath,
+                OutputArtifactPublisherTest.OutputLockHolder.class.getName(), exportDirectory.toString(),
+                ready.toString(), release.toString()).redirectErrorStream(true).start();
+        Thread exportWorker = null;
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (!Files.isRegularFile(ready) && holder.isAlive() && System.nanoTime() < deadline)
+                Thread.sleep(10);
+            assertTrue(Files.isRegularFile(ready), "child process did not acquire the Output lock");
+
+            Settings settings = SettingsTestSupport.installStandardOutput(settingsDirectory, Map.of(), List.of());
+            ManualExecutor worker = new ManualExecutor();
+            JobCoordinator jobs = coordinator(worker);
+            WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
+                    "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+            projectFlow.apply(SliderPresetEdits.create("LockedExport"));
+            OutputFeature feature = new OutputFeature(projectFlow,
+                    () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
+            feature.dispatch(new OutputFeature.Generate());
+            worker.runNext();
+            assertEquals(OutputFeature.Freshness.FRESH, feature.frame().freshness());
+
+            OutputFeature.ChooseExportDirectory chooser = assertInstanceOf(OutputFeature.ChooseExportDirectory.class,
+                    feature.dispatch(new OutputFeature.Export()).effect().orElseThrow());
+            assertTrue(feature.completeExport(chooser.token(), Optional.of(exportDirectory)).accepted());
+
+            exportWorker = worker.runNextAsync();
+            long workerDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            boolean waitingForLock = false;
+            while (!waitingForLock && exportWorker.isAlive() && System.nanoTime() < workerDeadline) {
+                for (StackTraceElement frame : exportWorker.getStackTrace()) {
+                    if (frame.getClassName().equals("com.asdasfa.jbs2bg.storage.TransactionalDirectoryPublisher")
+                            && frame.getMethodName().equals("acquire")) {
+                        waitingForLock = true;
+                        break;
+                    }
+                }
+                if (!waitingForLock)
+                    Thread.sleep(10);
+            }
+            assertTrue(waitingForLock, "Export worker did not reach the blocking Output directory lock");
+
+            AtomicReference<JobCoordinator.CancelResponse> cancelResponse = new AtomicReference<>();
+            Thread canceller = new Thread(() -> cancelResponse.set(jobs.requestCancel()),
+                    "output-export-canceller");
+            canceller.start();
+            canceller.join(TimeUnit.SECONDS.toMillis(2));
+            boolean promptCancellation = !canceller.isAlive();
+            if (!promptCancellation) {
+                // Release the child lock so an interrupted Windows file-lock call cannot strand the test process.
+                Files.writeString(release, "release");
+                canceller.join(TimeUnit.SECONDS.toMillis(5));
+            }
+            assertTrue(promptCancellation, "requestCancel blocked while another process held the Output lock");
+            assertEquals(JobCoordinator.CancelResponse.ACCEPTED, cancelResponse.get());
+            exportWorker.join(TimeUnit.SECONDS.toMillis(5));
+            assertFalse(exportWorker.isAlive(), "cancelled Export remained blocked on the Output directory lock");
+            assertTrue(holder.isAlive(), "Export only cancelled after the other process released its lock");
+            JobCoordinator.Attempt attempt = jobs.frame().attempt().orElseThrow();
+            assertEquals(JobCoordinator.Lifecycle.CANCELLED, attempt.lifecycle());
+            assertTrue(attempt.diagnostics().stream().noneMatch(diagnostic ->
+                    diagnostic.code().equals("OUTPUT_EXPORT_FAILED")));
+            assertTrue(attempt.effectsCommitted().isEmpty());
+            assertArrayEquals(templatesBefore, Files.readAllBytes(priorTemplates));
+            assertArrayEquals(morphsBefore, Files.readAllBytes(priorMorphs));
+            assertFalse(Files.exists(exportDirectory.resolve("LockedExport.json")));
+        } finally {
+            if (exportWorker != null && exportWorker.isAlive()) {
+                exportWorker.interrupt();
+                exportWorker.join(TimeUnit.SECONDS.toMillis(5));
+            }
+            Files.writeString(release, "release");
+            if (!holder.waitFor(10, TimeUnit.SECONDS)) {
+                holder.destroyForcibly();
+                holder.waitFor(10, TimeUnit.SECONDS);
+            }
+        }
     }
 }

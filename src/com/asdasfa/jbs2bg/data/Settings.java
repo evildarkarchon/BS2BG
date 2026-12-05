@@ -14,6 +14,8 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
+import com.asdasfa.jbs2bg.storage.DirectoryTransactionLock;
+
 /**
  * Settings store bound to one Settings directory. It owns the current validated Standard/UUNP pair loaded from or
  * persisted to that directory's {@code settings.json} and {@code settings_UUNP.json}.
@@ -23,7 +25,7 @@ import java.util.function.BooleanSupplier;
  * replacement pair, never a mix.
  *
  * <p>Contract: create at most one store per Settings directory per process. This is documented rather than enforced
- * by a registry, because a second writer to the same directory already fails loudly on {@link SettingsDirectoryLock}
+ * by a registry, because a second writer to the same directory already fails loudly on {@link DirectoryTransactionLock}
  * ("already held by this process").
  */
 public final class Settings {
@@ -39,7 +41,7 @@ public final class Settings {
      * @throws NullPointerException when the directory is null
      */
     public Settings(Path directory) {
-        this(directory, SettingsDirectoryLock::close);
+        this(directory, DirectoryTransactionLock::close);
     }
 
     /**
@@ -94,9 +96,9 @@ public final class Settings {
         };
         boolean recovered = false;
         SettingsJacksonAdapter.SettingsCandidate candidate = null;
-        SettingsDirectoryLock directoryLock;
+        DirectoryTransactionLock directoryLock;
         try {
-            directoryLock = SettingsDirectoryLock.acquire(directory);
+            directoryLock = SettingsPairPublisher.acquire(directory);
         } catch (IOException exception) {
             return InitializationResult.failure(Failure.fromIo("SETTINGS_LOCK_FAILED", directory, exception));
         }
@@ -104,13 +106,13 @@ public final class Settings {
         IOException closeFailure = null;
         try {
             try {
-                recovered = SettingsPairPublisher.recover(directory, standardSource, uunpSource, beginCommitOnce);
+                recovered = SettingsPairPublisher.recover(directoryLock, beginCommitOnce);
             } catch (IOException exception) {
                 loadFailure = Failure.fromIo("SETTINGS_RECOVERY_FAILED", directory, exception);
             }
             if (loadFailure == null) {
                 try {
-                    candidate = loadCandidate(standardSource, uunpSource, beginCommitOnce);
+                    candidate = loadCandidate(directoryLock, standardSource, uunpSource, beginCommitOnce);
                     beginCommitOnce.getAsBoolean();
                 } catch (SettingsJacksonAdapter.SettingsFormatException exception) {
                     loadFailure = Failure.fromAdapter(exception);
@@ -145,7 +147,8 @@ public final class Settings {
      * Reads an existing pair while cancellation is still possible, or enters commit before creating a missing pair.
      * The caller owns the directory lock throughout this method.
      */
-    private static SettingsJacksonAdapter.SettingsCandidate loadCandidate(Path standardSource, Path uunpSource,
+    private static SettingsJacksonAdapter.SettingsCandidate loadCandidate(DirectoryTransactionLock directoryLock,
+                                                                          Path standardSource, Path uunpSource,
                                                                           BooleanSupplier beginCommit)
             throws IOException {
         boolean standardExists = Files.exists(standardSource);
@@ -164,7 +167,7 @@ public final class Settings {
         SettingsJacksonAdapter.SettingsPairBytes encoded = SettingsJacksonAdapter.writePair(candidate);
         if (!beginCommit.getAsBoolean())
             throw new CancellationException("Settings initialization cancelled before first-run publication.");
-        SettingsPairPublisher.publish(standardSource, uunpSource, encoded);
+        SettingsPairPublisher.publish(directoryLock, encoded);
         return candidate;
     }
 
@@ -228,8 +231,6 @@ public final class Settings {
      */
     public synchronized PersistenceResult persist(Snapshot replacement) {
         Objects.requireNonNull(replacement, "replacement");
-        Path standardSource = directory.resolve("settings.json");
-        Path uunpSource = directory.resolve("settings_UUNP.json");
         SettingsJacksonAdapter.SettingsCandidate candidate = replacement.toCandidate();
         SettingsJacksonAdapter.SettingsPairBytes encoded;
         try {
@@ -238,9 +239,9 @@ public final class Settings {
             return PersistenceResult.failure(Failure.fromAdapter(exception));
         }
 
-        SettingsDirectoryLock directoryLock;
+        DirectoryTransactionLock directoryLock;
         try {
-            directoryLock = SettingsDirectoryLock.tryAcquire(directory);
+            directoryLock = SettingsPairPublisher.tryAcquire(directory);
         } catch (IOException exception) {
             return PersistenceResult.failure(Failure.fromIo("SETTINGS_LOCK_FAILED", directory, exception));
         }
@@ -249,13 +250,13 @@ public final class Settings {
         IOException closeFailure = null;
         try {
             try {
-                recovered = SettingsPairPublisher.recover(directory, standardSource, uunpSource);
+                recovered = SettingsPairPublisher.recover(directoryLock);
             } catch (IOException exception) {
                 publicationFailure = Failure.fromIo("SETTINGS_RECOVERY_FAILED", directory, exception);
             }
             if (publicationFailure == null) {
                 try {
-                    SettingsPairPublisher.publish(standardSource, uunpSource, encoded);
+                    SettingsPairPublisher.publish(directoryLock, encoded);
                 } catch (IOException exception) {
                     publicationFailure = Failure.fromIo("SETTINGS_PUBLISH_FAILED", directory, exception);
                 }
@@ -284,7 +285,7 @@ public final class Settings {
     @FunctionalInterface
     interface LockClose {
         /** Releases one already-acquired Settings directory lock. */
-        void close(SettingsDirectoryLock lock) throws IOException;
+        void close(DirectoryTransactionLock lock) throws IOException;
     }
 
     /**

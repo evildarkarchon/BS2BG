@@ -7,31 +7,32 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CancellationException;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.asdasfa.jbs2bg.storage.DirectoryTransactionLock;
+
 /**
- * Verifies transactional filesystem publication for the two production Settings filenames.
+ * Verifies the Settings-domain adapter semantics over {@code com.asdasfa.jbs2bg.storage} for the paired
+ * {@code settings.json} and {@code settings_UUNP.json} files.
  */
 final class SettingsPairPublisherTest {
     private static final Path FIXTURE_ROOT = Path.of("test-resources", "json-oracles", "settings");
+    private static final String OWNER_PREFIX = "BS2BG Settings transaction: ";
 
-    /**
-     * Creates canonical replacement bytes from the permanent paired Settings fixtures.
-     */
+    /** Creates canonical replacement bytes from the permanent paired Settings fixtures. */
     private static SettingsJacksonAdapter.SettingsPairBytes replacementPair() {
         return SettingsJacksonAdapter.writePair(SettingsJacksonAdapter.readPair(
                 FIXTURE_ROOT.resolve("standard.json"), FIXTURE_ROOT.resolve("uunp.json")));
     }
 
-    /**
-     * Requires the transaction namespace to be empty after complete publication or rollback.
-     */
+    /** Requires the Settings staging namespace to contain no remaining transaction directories. */
     private static void assertNoTransactions(Path directory) throws IOException {
         try (var entries = Files.list(directory)) {
             assertTrue(entries.noneMatch(path -> path.getFileName().toString()
@@ -39,330 +40,141 @@ final class SettingsPairPublisherTest {
         }
     }
 
-    /** An unrelated prefix-matching folder must be ignored with its contents intact. */
+    /** Builds a valid unified prepared journal recording prior Standard and UUNP backup bytes. */
+    private static Path createPreparedPairJournal(Path directory, String transactionName,
+                                                  byte[] priorStandard, byte[] priorUunp) throws IOException {
+        Path transaction = Files.createDirectory(directory.resolve(transactionName));
+        Files.writeString(transaction.resolve("owner"), OWNER_PREFIX + transactionName, StandardCharsets.UTF_8);
+        Files.writeString(transaction.resolve("0.target"), "settings.json", StandardCharsets.UTF_8);
+        Files.writeString(transaction.resolve("0.existing"), "settings.json", StandardCharsets.UTF_8);
+        Files.write(transaction.resolve("0.backup"), priorStandard);
+        Files.writeString(transaction.resolve("1.target"), "settings_UUNP.json", StandardCharsets.UTF_8);
+        Files.writeString(transaction.resolve("1.existing"), "settings_UUNP.json", StandardCharsets.UTF_8);
+        Files.write(transaction.resolve("1.backup"), priorUunp);
+        Files.write(transaction.resolve("prepared"), ByteBuffer.allocate(Integer.BYTES).putInt(2).array());
+        return transaction;
+    }
+
+    /** Publishes both canonical Settings files under the directory lock and cleans its staging directory. */
+    @Test
+    void publishesCanonicalSettingsPairAndReplacesExistingFiles(@TempDir Path directory) throws IOException {
+        Path standard = Files.writeString(directory.resolve("settings.json"), "prior-standard");
+        Path uunp = Files.writeString(directory.resolve("settings_UUNP.json"), "prior-uunp");
+        SettingsJacksonAdapter.SettingsPairBytes replacement = replacementPair();
+
+        try (DirectoryTransactionLock lock = SettingsPairPublisher.acquire(directory)) {
+            assertFalse(SettingsPairPublisher.recover(lock));
+            SettingsPairPublisher.publish(lock, replacement);
+        }
+
+        assertTrue(Files.isRegularFile(directory.resolve(".bs2bg-settings.lock")));
+        assertArrayEquals(replacement.standardUtf8(), Files.readAllBytes(standard));
+        assertArrayEquals(replacement.uunpUtf8(), Files.readAllBytes(uunp));
+        assertNoTransactions(directory);
+    }
+
+    /** Recovery restores both prior Settings files from a prepared uncommitted journal and reports true. */
+    @Test
+    void recoveryRestoresPreparedUncommittedPairAndReportsTrue(@TempDir Path directory) throws IOException {
+        byte[] priorStandard = "prior-standard".getBytes(StandardCharsets.UTF_8);
+        byte[] priorUunp = "prior-uunp".getBytes(StandardCharsets.UTF_8);
+        SettingsJacksonAdapter.SettingsPairBytes replacement = replacementPair();
+        Path standard = Files.write(directory.resolve("settings.json"), replacement.standardUtf8());
+        Path uunp = directory.resolve("settings_UUNP.json");
+        createPreparedPairJournal(directory, ".bs2bg-settings-stage-interrupted", priorStandard, priorUunp);
+
+        try (DirectoryTransactionLock lock = SettingsPairPublisher.acquire(directory)) {
+            assertTrue(SettingsPairPublisher.recover(lock));
+        }
+
+        assertArrayEquals(priorStandard, Files.readAllBytes(standard));
+        assertArrayEquals(priorUunp, Files.readAllBytes(uunp));
+        assertNoTransactions(directory);
+    }
+
+    /** An unrelated unmarked prefix-matching folder is ignored with its contents intact. */
     @Test
     void recoveryIgnoresUnownedStagingDirectoryWithoutDeletingIt(@TempDir Path directory) throws IOException {
-        Path standard = directory.resolve("settings.json");
-        Path uunp = directory.resolve("settings_UUNP.json");
         Path unrelated = Files.createDirectory(directory.resolve(".bs2bg-settings-stage-not-a-transaction"));
         Path sentinel = Files.writeString(unrelated.resolve("keep.txt"), "unrelated content");
 
-        assertFalse(SettingsPairPublisher.recover(directory, standard, uunp));
+        try (DirectoryTransactionLock lock = SettingsPairPublisher.acquire(directory)) {
+            assertFalse(SettingsPairPublisher.recover(lock));
+        }
 
         assertEquals("unrelated content", Files.readString(sentinel));
         assertTrue(Files.isDirectory(unrelated));
     }
 
-    /** A matching marker filename with unknown content does not authorize transaction cleanup. */
+    /** A committed transaction cleans up beside an unrelated unmarked folder and reports false. */
     @Test
-    void recoveryIgnoresUnknownOwnershipMarker(@TempDir Path directory) throws IOException {
-        Path standard = directory.resolve("settings.json");
-        Path uunp = directory.resolve("settings_UUNP.json");
-        Path unrelated = Files.createDirectory(directory.resolve(".bs2bg-settings-stage-other-app"));
-        Path marker = Files.writeString(unrelated.resolve("owner"), "another application's marker");
-
-        assertFalse(SettingsPairPublisher.recover(directory, standard, uunp));
-
-        assertEquals("another application's marker", Files.readString(marker));
-        assertTrue(Files.isDirectory(unrelated));
-    }
-
-    /** An unrelated folder does not prevent cleanup of a separate authenticated committed transaction. */
-    @Test
-    void recoveryProcessesOwnedTransactionBesideUnrelatedStagingFolder(@TempDir Path directory)
+    void recoveryCleansUpCommittedTransactionBesideUnmarkedFolderAndReportsFalse(@TempDir Path directory)
             throws IOException {
-        Path standard = Files.writeString(directory.resolve("settings.json"), "prior-standard");
-        Path uunp = Files.writeString(directory.resolve("settings_UUNP.json"), "prior-uunp");
+        SettingsJacksonAdapter.SettingsPairBytes replacement = replacementPair();
+        Path standard = Files.write(directory.resolve("settings.json"), replacement.standardUtf8());
+        Path uunp = Files.write(directory.resolve("settings_UUNP.json"), replacement.uunpUtf8());
         Path unrelated = Files.createDirectory(directory.resolve(".bs2bg-settings-stage-other-app"));
         Path sentinel = Files.writeString(unrelated.resolve("keep.txt"), "unrelated content");
-        SettingsJacksonAdapter.SettingsPairBytes replacement = replacementPair();
-        SettingsPairPublisher.publish(standard, uunp, replacement,
-                (source, target) -> Files.move(source, target, StandardCopyOption.ATOMIC_MOVE,
-                        StandardCopyOption.REPLACE_EXISTING),
-                transaction -> { throw new IOException("injected post-commit cleanup failure"); });
+        Path committed = createPreparedPairJournal(directory, ".bs2bg-settings-stage-committed",
+                "prior-standard".getBytes(StandardCharsets.UTF_8),
+                "prior-uunp".getBytes(StandardCharsets.UTF_8));
+        Files.write(committed.resolve("committed"), new byte[]{1});
 
-        assertFalse(SettingsPairPublisher.recover(directory, standard, uunp));
+        try (DirectoryTransactionLock lock = SettingsPairPublisher.acquire(directory)) {
+            assertFalse(SettingsPairPublisher.recover(lock));
+        }
 
+        assertFalse(Files.exists(committed));
         assertArrayEquals(replacement.standardUtf8(), Files.readAllBytes(standard));
         assertArrayEquals(replacement.uunpUtf8(), Files.readAllBytes(uunp));
         assertEquals("unrelated content", Files.readString(sentinel));
+        assertTrue(Files.isDirectory(unrelated));
     }
 
-    /**
-     * Injects a failure while installing the later member and requires both prior destination bytes to return.
-     *
-     * @param directory isolated publication directory
-     * @throws IOException when test setup or inspection fails
-     */
+    /** Per ADR-0011, a malformed or legacy ownership marker fails loudly rather than being silently skipped. */
     @Test
-    void laterInstallFailureRollsBackBothPriorSettingsFiles(@TempDir Path directory) throws IOException {
-        Path standard = directory.resolve("settings.json");
-        Path uunp = directory.resolve("settings_UUNP.json");
-        byte[] priorStandard = "prior-standard".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        byte[] priorUunp = "prior-uunp".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        Files.write(standard, priorStandard);
-        Files.write(uunp, priorUunp);
-        SettingsJacksonAdapter.SettingsPairBytes replacement = SettingsJacksonAdapter.writePair(
-                SettingsJacksonAdapter.readPair(FIXTURE_ROOT.resolve("standard.json"),
-                        FIXTURE_ROOT.resolve("uunp.json")));
-        AtomicInteger moveCount = new AtomicInteger();
+    void recoveryRejectsMalformedOwnershipMarkerWithoutDeletingIt(@TempDir Path directory) throws IOException {
+        Path corrupted = Files.createDirectory(directory.resolve(".bs2bg-settings-stage-other-app"));
+        Path marker = Files.writeString(corrupted.resolve("owner"), "another application's marker",
+                StandardCharsets.UTF_8);
 
-        IOException failure = assertThrows(IOException.class,
-                () -> SettingsPairPublisher.publish(standard, uunp, replacement, (source, target) -> {
-                    if (moveCount.incrementAndGet() == 4)
-                        throw new IOException("injected later install failure");
-                    Files.move(source, target, StandardCopyOption.ATOMIC_MOVE,
-                            StandardCopyOption.REPLACE_EXISTING);
-                }));
-
-        assertEquals("injected later install failure", failure.getMessage());
-        assertArrayEquals(priorStandard, Files.readAllBytes(standard));
-        assertArrayEquals(priorUunp, Files.readAllBytes(uunp));
-        try (var entries = Files.list(directory)) {
-            assertTrue(entries.noneMatch(path -> path.getFileName().toString().startsWith(".bs2bg-settings-")));
-        }
-    }
-
-    /**
-     * Models an atomic move that changed the filesystem before reporting failure and requires rollback to use
-     * durable transaction markers instead of post-return in-memory flags.
-     *
-     * @param directory isolated publication directory
-     * @throws IOException when test setup or inspection fails
-     */
-    @Test
-    void backupMoveFailureAfterItsSideEffectStillRestoresThePriorPair(@TempDir Path directory)
-            throws IOException {
-        Path standard = directory.resolve("settings.json");
-        Path uunp = directory.resolve("settings_UUNP.json");
-        byte[] priorStandard = "prior-standard".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        byte[] priorUunp = "prior-uunp".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        Files.write(standard, priorStandard);
-        Files.write(uunp, priorUunp);
-        SettingsJacksonAdapter.SettingsPairBytes replacement = replacementPair();
-        AtomicInteger moveCount = new AtomicInteger();
-
-        IOException failure = assertThrows(IOException.class,
-                () -> SettingsPairPublisher.publish(standard, uunp, replacement, (source, target) -> {
-                    Files.move(source, target, StandardCopyOption.ATOMIC_MOVE,
-                            StandardCopyOption.REPLACE_EXISTING);
-                    if (moveCount.incrementAndGet() == 1)
-                        throw new IOException("injected post-move backup failure");
-                }));
-
-        assertEquals("injected post-move backup failure", failure.getMessage());
-        assertArrayEquals(priorStandard, Files.readAllBytes(standard));
-        assertArrayEquals(priorUunp, Files.readAllBytes(uunp));
-        assertNoTransactions(directory);
-    }
-
-    /**
-     * Models the later replacement becoming visible before its move reports failure and requires both backups
-     * to restore the prior pair without leaving a journal behind.
-     *
-     * @param directory isolated publication directory
-     * @throws IOException when test setup or inspection fails
-     */
-    @Test
-    void installMoveFailureAfterItsSideEffectStillRestoresThePriorPair(@TempDir Path directory)
-            throws IOException {
-        Path standard = directory.resolve("settings.json");
-        Path uunp = directory.resolve("settings_UUNP.json");
-        byte[] priorStandard = "prior-standard".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        byte[] priorUunp = "prior-uunp".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        Files.write(standard, priorStandard);
-        Files.write(uunp, priorUunp);
-        AtomicInteger moveCount = new AtomicInteger();
-
-        IOException failure = assertThrows(IOException.class,
-                () -> SettingsPairPublisher.publish(standard, uunp, replacementPair(), (source, target) -> {
-                    Files.move(source, target, StandardCopyOption.ATOMIC_MOVE,
-                            StandardCopyOption.REPLACE_EXISTING);
-                    if (moveCount.incrementAndGet() == 4)
-                        throw new IOException("injected post-move install failure");
-                }));
-
-        assertEquals("injected post-move install failure", failure.getMessage());
-        assertArrayEquals(priorStandard, Files.readAllBytes(standard));
-        assertArrayEquals(priorUunp, Files.readAllBytes(uunp));
-        assertNoTransactions(directory);
-    }
-
-    /**
-     * Treats a commit-marker move that reports failure after its side effect as a completed publication instead
-     * of rolling a committed pair back.
-     *
-     * @param directory isolated publication directory
-     * @throws IOException when test setup or inspection fails
-     */
-    @Test
-    void commitMoveFailureAfterItsSideEffectLeavesTheReplacementPairCommitted(@TempDir Path directory)
-            throws IOException {
-        Path standard = directory.resolve("settings.json");
-        Path uunp = directory.resolve("settings_UUNP.json");
-        Files.writeString(standard, "prior-standard");
-        Files.writeString(uunp, "prior-uunp");
-        SettingsJacksonAdapter.SettingsPairBytes replacement = replacementPair();
-        AtomicInteger moveCount = new AtomicInteger();
-
-        SettingsPairPublisher.publish(standard, uunp, replacement, (source, target) -> {
-            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING);
-            if (moveCount.incrementAndGet() == 5)
-                throw new IOException("injected post-move commit failure");
-        });
-
-        assertEquals(5, moveCount.get());
-        assertArrayEquals(replacement.standardUtf8(), Files.readAllBytes(standard));
-        assertArrayEquals(replacement.uunpUtf8(), Files.readAllBytes(uunp));
-        assertNoTransactions(directory);
-    }
-
-    /** A cleanup failure after the durable commit leaves success and a committed journal for later recovery. */
-    @Test
-    void postCommitCleanupFailureLeavesCommittedPairForRecovery(@TempDir Path directory) throws IOException {
-        Path standard = directory.resolve("settings.json");
-        Path uunp = directory.resolve("settings_UUNP.json");
-        Files.writeString(standard, "prior-standard");
-        Files.writeString(uunp, "prior-uunp");
-        SettingsJacksonAdapter.SettingsPairBytes replacement = replacementPair();
-        AtomicInteger cleanupCalls = new AtomicInteger();
-
-        SettingsPairPublisher.publish(standard, uunp, replacement,
-                (source, target) -> Files.move(source, target, StandardCopyOption.ATOMIC_MOVE,
-                        StandardCopyOption.REPLACE_EXISTING),
-                transaction -> {
-                    cleanupCalls.incrementAndGet();
-                    throw new IOException("injected post-commit cleanup failure");
-                });
-
-        assertEquals(1, cleanupCalls.get());
-        assertArrayEquals(replacement.standardUtf8(), Files.readAllBytes(standard));
-        assertArrayEquals(replacement.uunpUtf8(), Files.readAllBytes(uunp));
-        Path transaction;
-        try (var entries = Files.list(directory)) {
-            transaction = entries.filter(path -> path.getFileName().toString()
-                    .startsWith(".bs2bg-settings-stage-")).findFirst().orElseThrow();
-        }
-        assertTrue(Files.isRegularFile(transaction.resolve("committed")));
-
-        assertFalse(SettingsPairPublisher.recover(directory, standard, uunp));
-        assertArrayEquals(replacement.standardUtf8(), Files.readAllBytes(standard));
-        assertArrayEquals(replacement.uunpUtf8(), Files.readAllBytes(uunp));
-        assertNoTransactions(directory);
-    }
-
-    /** An empty residue after committed child cleanup must not block startup or report a rollback. */
-    @Test
-    void emptyPostCommitCleanupResidueDoesNotReportRollback(@TempDir Path directory) throws IOException {
-        Path standard = directory.resolve("settings.json");
-        Path uunp = directory.resolve("settings_UUNP.json");
-        Files.writeString(standard, "prior-standard");
-        Files.writeString(uunp, "prior-uunp");
-        SettingsJacksonAdapter.SettingsPairBytes replacement = replacementPair();
-
-        SettingsPairPublisher.publish(standard, uunp, replacement,
-                (source, target) -> Files.move(source, target, StandardCopyOption.ATOMIC_MOVE,
-                        StandardCopyOption.REPLACE_EXISTING),
-                transaction -> {
-                    try (var entries = Files.list(transaction)) {
-                        for (Path child : entries.toList())
-                            Files.delete(child);
-                    }
-                    throw new IOException("injected final directory cleanup failure");
-                });
-
-        Path transaction;
-        try (var entries = Files.list(directory)) {
-            transaction = entries.filter(path -> path.getFileName().toString()
-                    .startsWith(".bs2bg-settings-stage-")).findFirst().orElseThrow();
+        try (DirectoryTransactionLock lock = SettingsPairPublisher.acquire(directory)) {
+            assertThrows(IOException.class, () -> SettingsPairPublisher.recover(lock));
         }
 
-        assertFalse(SettingsPairPublisher.recover(directory, standard, uunp));
-        assertArrayEquals(replacement.standardUtf8(), Files.readAllBytes(standard));
-        assertArrayEquals(replacement.uunpUtf8(), Files.readAllBytes(uunp));
-        assertTrue(Files.isDirectory(transaction));
+        assertEquals("another application's marker", Files.readString(marker));
+        assertTrue(Files.isDirectory(corrupted));
     }
 
-    /**
-     * Fails the commit move before its side effect and the first rollback move, then requires restart recovery
-     * to distrust the staged marker and restore the exact prior pair.
-     *
-     * @param directory isolated publication directory
-     * @throws IOException when test setup or inspection fails
-     */
+    /** Clean directories skip commit admission, while an owned journal rejects cancellation before mutation. */
     @Test
-    void commitMoveAndRollbackFailurePreserveAnUncommittedRestartJournal(@TempDir Path directory)
-            throws IOException {
-        Path standard = directory.resolve("settings.json");
-        Path uunp = directory.resolve("settings_UUNP.json");
-        byte[] priorStandard = Files.readAllBytes(FIXTURE_ROOT.resolve("standard.json"));
-        byte[] priorUunp = Files.readAllBytes(FIXTURE_ROOT.resolve("uunp.json"));
-        Files.write(standard, priorStandard);
-        Files.write(uunp, priorUunp);
-        AtomicInteger moveCount = new AtomicInteger();
-
-        IOException failure = assertThrows(IOException.class,
-                () -> SettingsPairPublisher.publish(standard, uunp, replacementPair(), (source, target) -> {
-                    int operation = moveCount.incrementAndGet();
-                    if (operation == 5)
-                        throw new IOException("injected commit move failure");
-                    if (operation == 6)
-                        throw new IOException("injected rollback failure");
-                    Files.move(source, target, StandardCopyOption.ATOMIC_MOVE,
-                            StandardCopyOption.REPLACE_EXISTING);
-                }));
-
-        assertEquals("injected commit move failure", failure.getMessage());
-        assertTrue(failure.getSuppressed().length > 0);
-        Settings.InitializationResult recovered = new Settings(directory).reload();
-        assertTrue(recovered.isSuccessful());
-        assertEquals("SETTINGS_PUBLICATION_RECOVERED", recovered.getDiagnostics().getFirst().getCode());
-        assertArrayEquals(priorStandard, Files.readAllBytes(standard));
-        assertArrayEquals(priorUunp, Files.readAllBytes(uunp));
-        assertNoTransactions(directory);
-    }
-
-    /**
-     * Preserves an unrecoverable rollback journal and proves the next production initialization restores the
-     * exact prior pair before parsing it.
-     *
-     * @param directory isolated publication directory
-     * @throws IOException when test setup or inspection fails
-     */
-    @Test
-    void rollbackFailurePreservesTheJournalForRestartRecovery(@TempDir Path directory) throws IOException {
-        Path standard = directory.resolve("settings.json");
-        Path uunp = directory.resolve("settings_UUNP.json");
-        byte[] priorStandard = Files.readAllBytes(FIXTURE_ROOT.resolve("standard.json"));
-        byte[] priorUunp = Files.readAllBytes(FIXTURE_ROOT.resolve("uunp.json"));
-        Files.write(standard, priorStandard);
-        Files.write(uunp, priorUunp);
-        AtomicInteger moveCount = new AtomicInteger();
-
-        IOException failure = assertThrows(IOException.class,
-                () -> SettingsPairPublisher.publish(standard, uunp, replacementPair(), (source, target) -> {
-                    int operation = moveCount.incrementAndGet();
-                    if (operation == 4)
-                        throw new IOException("injected later install failure");
-                    if (operation == 5)
-                        throw new IOException("injected rollback failure");
-                    Files.move(source, target, StandardCopyOption.ATOMIC_MOVE,
-                            StandardCopyOption.REPLACE_EXISTING);
-                }));
-
-        assertTrue(failure.getSuppressed().length > 0);
-        try (var entries = Files.list(directory)) {
-            assertEquals(1, entries.filter(path -> path.getFileName().toString()
-                    .startsWith(".bs2bg-settings-stage-")).count());
+    void recoveryRespectsCommitAdmissionOnlyWhenAnOwnedJournalExists(@TempDir Path directory) throws IOException {
+        try (DirectoryTransactionLock lock = SettingsPairPublisher.acquire(directory)) {
+            assertFalse(SettingsPairPublisher.recover(lock, () -> false));
         }
 
-        Settings.InitializationResult recovered = new Settings(directory).reload();
+        Path journal = createPreparedPairJournal(directory, ".bs2bg-settings-stage-cancelled",
+                "prior-standard".getBytes(StandardCharsets.UTF_8),
+                "prior-uunp".getBytes(StandardCharsets.UTF_8));
 
-        assertTrue(recovered.isSuccessful());
-        assertEquals("SETTINGS_PUBLICATION_RECOVERED", recovered.getDiagnostics().getFirst().getCode());
-        assertArrayEquals(priorStandard, Files.readAllBytes(standard));
-        assertArrayEquals(priorUunp, Files.readAllBytes(uunp));
-        assertNoTransactions(directory);
+        try (DirectoryTransactionLock lock = SettingsPairPublisher.acquire(directory)) {
+            assertThrows(CancellationException.class, () -> SettingsPairPublisher.recover(lock, () -> false));
+        }
+
+        assertTrue(Files.isRegularFile(journal.resolve("prepared")));
+        assertTrue(Files.isRegularFile(journal.resolve("0.backup")));
+        assertTrue(Files.isRegularFile(journal.resolve("1.backup")));
+    }
+
+    /** Immediate tryAcquire fails while the Settings lock is already held and succeeds after release. */
+    @Test
+    void tryAcquireFailsWhileSettingsLockIsHeldAndSucceedsAfterRelease(@TempDir Path directory) throws IOException {
+        try (DirectoryTransactionLock _ = SettingsPairPublisher.acquire(directory)) {
+            assertThrows(IOException.class, () -> SettingsPairPublisher.tryAcquire(directory));
+        }
+
+        try (DirectoryTransactionLock lock = SettingsPairPublisher.tryAcquire(directory)) {
+            assertFalse(SettingsPairPublisher.recover(lock));
+        }
     }
 }

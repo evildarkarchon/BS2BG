@@ -26,6 +26,7 @@ import com.asdasfa.jbs2bg.project.ChangedOutcome;
 import com.asdasfa.jbs2bg.project.ProjectOutcome;
 import com.asdasfa.jbs2bg.project.ProjectSession;
 import com.asdasfa.jbs2bg.project.ProjectSessions;
+import com.asdasfa.jbs2bg.storage.DirectoryTransactionLock;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -62,6 +63,24 @@ final class SettingsJacksonAdapterTest {
      */
     private static Path fixture(String name) {
         return FIXTURE_ROOT.resolve(name);
+    }
+
+    /**
+     * Assembles a unified prepared Settings journal holding both prior files as backups.
+     */
+    private static Path createInterruptedPairJournal(Path directory, String transactionName,
+                                                     Path standard, Path uunp) throws IOException {
+        Path transaction = Files.createDirectory(directory.resolve(transactionName));
+        Files.writeString(transaction.resolve("owner"), "BS2BG Settings transaction: " + transactionName,
+                StandardCharsets.UTF_8);
+        Files.writeString(transaction.resolve("0.target"), "settings.json", StandardCharsets.UTF_8);
+        Files.writeString(transaction.resolve("0.existing"), "settings.json", StandardCharsets.UTF_8);
+        Files.move(standard, transaction.resolve("0.backup"));
+        Files.writeString(transaction.resolve("1.target"), "settings_UUNP.json", StandardCharsets.UTF_8);
+        Files.writeString(transaction.resolve("1.existing"), "settings_UUNP.json", StandardCharsets.UTF_8);
+        Files.move(uunp, transaction.resolve("1.backup"));
+        Files.write(transaction.resolve("prepared"), ByteBuffer.allocate(Integer.BYTES).putInt(2).array());
+        return transaction;
     }
 
     /**
@@ -196,11 +215,8 @@ final class SettingsJacksonAdapterTest {
         Files.copy(fixture("uunp.json"), uunp);
         byte[] priorStandard = Files.readAllBytes(standard);
         byte[] priorUunp = Files.readAllBytes(uunp);
-        Path transaction = Files.createDirectory(directory.resolve(".bs2bg-settings-stage-interrupted"));
-        Files.writeString(transaction.resolve("owner"), "BS2BG Settings transaction v1\n",
-                StandardCharsets.US_ASCII);
-        Files.move(standard, transaction.resolve("standard.backup"));
-        Files.move(uunp, transaction.resolve("uunp.backup"));
+        Path transaction = createInterruptedPairJournal(directory, ".bs2bg-settings-stage-interrupted",
+                standard, uunp);
         Files.copy(fixture("standard.canonical.json"), standard);
 
         Settings.InitializationResult result = store.reload();
@@ -405,11 +421,8 @@ final class SettingsJacksonAdapterTest {
         Files.copy(fixture("uunp.json"), uunp);
         assertTrue(store.reload().isSuccessful());
         Settings.Snapshot before = store.snapshot();
-        Path transaction = Files.createDirectory(directory.resolve(".bs2bg-settings-stage-interrupted"));
-        Files.writeString(transaction.resolve("owner"), "BS2BG Settings transaction v1\n",
-                StandardCharsets.US_ASCII);
-        Files.move(standard, transaction.resolve("standard.backup"));
-        Files.move(uunp, transaction.resolve("uunp.backup"));
+        Path transaction = createInterruptedPairJournal(directory, ".bs2bg-settings-stage-interrupted",
+                standard, uunp);
         Files.copy(fixture("standard.canonical.json"), standard);
         byte[] partialStandard = Files.readAllBytes(standard);
         AtomicInteger admissions = new AtomicInteger();
@@ -423,8 +436,8 @@ final class SettingsJacksonAdapterTest {
         assertEquals(before, store.snapshot());
         assertArrayEquals(partialStandard, Files.readAllBytes(standard));
         assertFalse(Files.exists(uunp));
-        assertTrue(Files.isRegularFile(transaction.resolve("standard.backup")));
-        assertTrue(Files.isRegularFile(transaction.resolve("uunp.backup")));
+        assertTrue(Files.isRegularFile(transaction.resolve("0.backup")));
+        assertTrue(Files.isRegularFile(transaction.resolve("1.backup")));
     }
 
     /** First-run disk commit remains successful and live when releasing its lock reports a later failure. */
@@ -470,7 +483,7 @@ final class SettingsJacksonAdapterTest {
         Settings.Snapshot before = store.snapshot();
 
         Settings.PersistenceResult result;
-        try (SettingsDirectoryLock lock = SettingsDirectoryLock.acquire(directory)) {
+        try (DirectoryTransactionLock lock = SettingsPairPublisher.acquire(directory)) {
             assertNotNull(lock);
             result = store.persist(before);
         }

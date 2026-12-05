@@ -4,19 +4,15 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
-import java.util.Locale;
-import java.util.regex.Pattern;
+
+import com.asdasfa.jbs2bg.storage.WindowsFileNamePolicy;
 
 /**
  * Maps Slider Preset names to deterministic Windows-safe BoS artifact filenames.
  */
 final class BosFileNamePolicy {
     private static final String JSON_EXTENSION = ".json";
-    private static final int MAX_COMPONENT_UTF16_CODE_UNITS = 255;
     private static final int HASH_HEX_LENGTH = 16;
-    private static final Pattern RESERVED_BASENAME = Pattern.compile(
-            "(?:CON|PRN|AUX|NUL|CLOCK\\$|COM[1-9¹²³]|LPT[1-9¹²³])",
-            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
     private BosFileNamePolicy() {
     }
@@ -32,7 +28,7 @@ final class BosFileNamePolicy {
     static String map(String sliderPresetName) {
         if (sliderPresetName.isEmpty())
             throw new IllegalArgumentException("A BoS filename requires a non-empty Slider Preset name.");
-        validateUnicodeScalars(sliderPresetName);
+        WindowsFileNamePolicy.validateUnicodeScalars(sliderPresetName, "A BoS filename");
 
         int trailingUnsafeStart = trailingUnsafeStart(sliderPresetName);
         StringBuilder mapped = new StringBuilder(sliderPresetName.length());
@@ -45,7 +41,7 @@ final class BosFileNamePolicy {
             offset += Character.charCount(codePoint);
         }
 
-        if (isReservedBasename(mapped.toString())) {
+        if (WindowsFileNamePolicy.isReservedBasename(mapped.toString())) {
             int firstCodePoint = mapped.codePointAt(0);
             StringBuilder safeReservedName = new StringBuilder(mapped.length() + 2);
             appendPercentEncoded(safeReservedName, firstCodePoint);
@@ -54,28 +50,13 @@ final class BosFileNamePolicy {
         }
 
         String candidate = mapped + JSON_EXTENSION;
-        if (candidate.length() <= MAX_COMPONENT_UTF16_CODE_UNITS)
+        if (candidate.length() <= WindowsFileNamePolicy.MAX_COMPONENT_UTF16_CODE_UNITS)
             return candidate;
 
         String suffix = "~" + stableHash(sliderPresetName);
-        int baseBudget = MAX_COMPONENT_UTF16_CODE_UNITS - suffix.length() - JSON_EXTENSION.length();
+        int baseBudget = WindowsFileNamePolicy.MAX_COMPONENT_UTF16_CODE_UNITS
+                - suffix.length() - JSON_EXTENSION.length();
         return truncateMappedName(mapped.toString(), baseBudget) + suffix + JSON_EXTENSION;
-    }
-
-    /**
-     * Rejects malformed UTF-16 that cannot identify deterministic UTF-8 bytes.
-     */
-    private static void validateUnicodeScalars(String value) {
-        for (int index = 0; index < value.length(); index++) {
-            char current = value.charAt(index);
-            if (Character.isHighSurrogate(current)) {
-                if (index + 1 >= value.length() || !Character.isLowSurrogate(value.charAt(index + 1)))
-                    throw new IllegalArgumentException("A BoS filename contains an unpaired high surrogate.");
-                index++;
-            } else if (Character.isLowSurrogate(current)) {
-                throw new IllegalArgumentException("A BoS filename contains an unpaired low surrogate.");
-            }
-        }
     }
 
     /**
@@ -93,12 +74,10 @@ final class BosFileNamePolicy {
     }
 
     /**
-     * Reports whether a code point cannot appear literally in an owned Windows filename.
+     * Reports whether a code point cannot appear literally in an owned BoS Windows filename.
      */
     private static boolean isUnsafe(int codePoint) {
-        return codePoint < 0x20 || codePoint == '%' || codePoint == '<' || codePoint == '>'
-                || codePoint == ':' || codePoint == '"' || codePoint == '/' || codePoint == '\\'
-                || codePoint == '|' || codePoint == '?' || codePoint == '*';
+        return codePoint == '%' || WindowsFileNamePolicy.isUnsafeCharacter(codePoint);
     }
 
     /**
@@ -111,15 +90,6 @@ final class BosFileNamePolicy {
             output.append(Character.toUpperCase(Character.forDigit((value >>> 4) & 0x0F, 16)));
             output.append(Character.toUpperCase(Character.forDigit(value & 0x0F, 16)));
         }
-    }
-
-    /**
-     * Applies Windows device-name matching before the first literal dot.
-     */
-    private static boolean isReservedBasename(String mappedName) {
-        int dot = mappedName.indexOf('.');
-        String basename = dot >= 0 ? mappedName.substring(0, dot) : mappedName;
-        return RESERVED_BASENAME.matcher(basename.toUpperCase(Locale.ROOT)).matches();
     }
 
     /**

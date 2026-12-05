@@ -25,6 +25,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import com.asdasfa.jbs2bg.data.Settings;
 import com.asdasfa.jbs2bg.data.SettingsLockHolderProbe;
+import com.asdasfa.jbs2bg.storage.TransactionalDirectoryPublisher;
 import com.asdasfa.jbs2bg.testing.ManualExecutor;
 import com.asdasfa.jbs2bg.workbench.WorkbenchTestEnvironment;
 import com.asdasfa.jbs2bg.workbench.jobs.JobCoordinator;
@@ -90,7 +91,7 @@ class SettingsJobRunnerTest {
             boolean waitingForLock = false;
             while (!waitingForLock && reloadWorker.isAlive() && System.nanoTime() < workerDeadline) {
                 for (StackTraceElement frame : reloadWorker.getStackTrace()) {
-                    if (frame.getClassName().equals("com.asdasfa.jbs2bg.data.SettingsDirectoryLock")
+                    if (frame.getClassName().equals(TransactionalDirectoryPublisher.class.getName())
                             && frame.getMethodName().equals("acquire")) {
                         waitingForLock = true;
                         break;

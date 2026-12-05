@@ -1,5 +1,7 @@
 package com.asdasfa.jbs2bg.workbench.settings;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -532,10 +534,15 @@ final class SettingsFeatureTest {
         byte[] priorStandard = Files.readAllBytes(standard);
         byte[] priorUunp = Files.readAllBytes(uunp);
         Path transaction = Files.createDirectory(directory.resolve(".bs2bg-settings-stage-workbench"));
-        Files.writeString(transaction.resolve("owner"), "BS2BG Settings transaction v1\n",
-                java.nio.charset.StandardCharsets.US_ASCII);
-        Files.move(standard, transaction.resolve("standard.backup"));
-        Files.move(uunp, transaction.resolve("uunp.backup"));
+        Files.writeString(transaction.resolve("owner"),
+                "BS2BG Settings transaction: .bs2bg-settings-stage-workbench", StandardCharsets.UTF_8);
+        Files.writeString(transaction.resolve("0.target"), "settings.json", StandardCharsets.UTF_8);
+        Files.writeString(transaction.resolve("0.existing"), "settings.json", StandardCharsets.UTF_8);
+        Files.move(standard, transaction.resolve("0.backup"));
+        Files.writeString(transaction.resolve("1.target"), "settings_UUNP.json", StandardCharsets.UTF_8);
+        Files.writeString(transaction.resolve("1.existing"), "settings_UUNP.json", StandardCharsets.UTF_8);
+        Files.move(uunp, transaction.resolve("1.backup"));
+        Files.write(transaction.resolve("prepared"), ByteBuffer.allocate(Integer.BYTES).putInt(2).array());
         Files.copy(fixtures.resolve("standard.canonical.json"), standard);
 
         SettingsFeature.Update requested = feature.dispatch(new SettingsFeature.Reload());

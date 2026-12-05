@@ -4,7 +4,6 @@ import static com.asdasfa.jbs2bg.data.SettingsTestSupport.emptySettings;
 import static com.asdasfa.jbs2bg.data.SettingsTestSupport.emptySnapshot;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -13,8 +12,9 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -25,11 +25,16 @@ import org.junit.jupiter.api.io.TempDir;
 import com.asdasfa.jbs2bg.project.ProjectSession;
 import com.asdasfa.jbs2bg.project.ProjectSessions;
 import com.asdasfa.jbs2bg.project.SliderPresetEdits;
+import com.asdasfa.jbs2bg.storage.DirectoryTransactionLock;
+import com.asdasfa.jbs2bg.storage.TransactionalDirectoryPublisher;
 
 /**
- * Verifies complete transactional publication through the JavaFX-independent Output artifact seam.
+ * Verifies Output adapter semantics over the shared transactional directory publication seam.
  */
-final class OutputArtifactPublisherTest {
+public final class OutputArtifactPublisherTest {
+    /** Creates the Output publisher adapter test suite. */
+    public OutputArtifactPublisherTest() {
+    }
 
     /** Resolves the exact Java executable running the Maven test process. */
     private static String javaExecutable() {
@@ -40,6 +45,17 @@ final class OutputArtifactPublisherTest {
     /** Returns Surefire's complete test class path, falling back to the current JVM class path. */
     private static String testClassPath() {
         return System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+    }
+
+    /** Waits for the child signal without depending on process output buffering. */
+    private static boolean awaitFile(Path marker, Duration timeout) throws InterruptedException {
+        Instant deadline = Instant.now().plus(timeout);
+        while (Instant.now().isBefore(deadline)) {
+            if (Files.isRegularFile(marker))
+                return true;
+            Thread.sleep(10);
+        }
+        return Files.isRegularFile(marker);
     }
 
     /** Reads completed child output for assertion diagnostics. */
@@ -62,19 +78,61 @@ final class OutputArtifactPublisherTest {
         for (OutputArtifact artifact : output.getArtifacts())
             assertArrayEquals(artifact.getBytes(), Files.readAllBytes(targetDirectory.resolve(artifact.getFileName())));
         assertEquals("preserved", Files.readString(unrelated));
+        assertNoTransactionDirectory(targetDirectory);
     }
 
-    /** One conflicting destination rejects the complete batch before any prior destination is changed. */
+    /** Rejects null artifact lists or elements and lets an empty batch succeed without staging or commit. */
     @Test
-    void preflightsEveryTargetConflictBeforePublishing(@TempDir Path targetDirectory) throws Exception {
-        ProjectGeneratedOutput output = generatedOutput("Alpha", "Zulu");
+    void rejectsNullArtifactsAndSkipsStagingForAnEmptyBatch(@TempDir Path targetDirectory) throws Exception {
+        List<OutputArtifact> withNullElement = new ArrayList<>();
+        withNullElement.add(null);
+        assertThrows(NullPointerException.class,
+                () -> OutputArtifactPublisher.publishAll(targetDirectory, null));
+        assertThrows(NullPointerException.class,
+                () -> OutputArtifactPublisher.publishAll(targetDirectory, withNullElement));
+
+        AtomicInteger cancellationChecks = new AtomicInteger();
+        OutputArtifactPublisher.publishAll(targetDirectory, List.of(),
+                new OutputArtifactPublisher.PublicationContext() {
+                    @Override
+                    public void checkCancellation() {
+                        cancellationChecks.incrementAndGet();
+                    }
+
+                    @Override
+                    public void beginStaging(long totalArtifacts) {
+                        throw new AssertionError("empty batch reached staging");
+                    }
+
+                    @Override
+                    public void reportStaged(long completedArtifacts, long totalArtifacts) {
+                        throw new AssertionError("empty batch reported progress");
+                    }
+
+                    @Override
+                    public boolean beginCommit() {
+                        throw new AssertionError("empty batch reached commit");
+                    }
+                });
+
+        assertTrue(cancellationChecks.get() > 0);
+        assertNoTransactionDirectory(targetDirectory);
+    }
+
+    /** One conflicting destination rejects the complete batch lazily before reading artifact bytes or changing files. */
+    @Test
+    void preflightsEveryTargetConflictBeforeStagingBytes(@TempDir Path targetDirectory) throws Exception {
         Path prior = targetDirectory.resolve("templates.ini");
         Files.writeString(prior, "prior");
         Files.createDirectory(targetDirectory.resolve("Zulu.json"));
+        AtomicInteger byteReads = new AtomicInteger();
+        List<OutputArtifact> artifacts = List.of(
+                new CountingArtifact("templates.ini", "replacement", byteReads),
+                new CountingArtifact("Zulu.json", "blocked", byteReads));
 
-        assertThrows(IOException.class,
-                () -> OutputArtifactPublisher.publishAll(targetDirectory, output.getArtifacts()));
+        assertThrows(IOException.class, () -> OutputArtifactPublisher.publishAll(targetDirectory, artifacts));
 
+        assertEquals(0, byteReads.get(), "artifact bytes must not be read when preflight fails");
         assertEquals("prior", Files.readString(prior));
         assertNoTransactionDirectory(targetDirectory);
     }
@@ -103,36 +161,31 @@ final class OutputArtifactPublisherTest {
                 () -> OutputArtifactPublisher.publishAll(targetDirectory, List.of(ascii, longS)));
     }
 
-    /** The inter-process lock identity is reserved case-insensitively before any transaction move can begin. */
+    /** The inter-process lock identity is reserved case-insensitively before any staging begins. */
     @Test
-    void rejectsOutputLockIdentityDuringPreflight(@TempDir Path targetDirectory) {
-        OutputArtifact lockCollision = new TestArtifact(".BS2BG-OUTPUT.LOCK", "replacement");
-        AtomicInteger moves = new AtomicInteger();
+    void rejectsOutputLockIdentityDuringPreflight(@TempDir Path targetDirectory) throws Exception {
+        AtomicInteger byteReads = new AtomicInteger();
+        OutputArtifact lockCollision = new CountingArtifact(".BS2BG-OUTPUT.LOCK", "replacement", byteReads);
 
-        assertThrows(IOException.class, () -> OutputArtifactPublisher.publishAll(targetDirectory,
-                List.of(lockCollision), OutputArtifactPublisher.PublicationContext.nonCancellable(),
-                (source, target) -> {
-                    moves.incrementAndGet();
-                    throw new IOException("reserved lock identity reached transaction move");
-                }));
+        assertThrows(IOException.class,
+                () -> OutputArtifactPublisher.publishAll(targetDirectory, List.of(lockCollision)));
 
-        assertEquals(0, moves.get());
+        assertEquals(0, byteReads.get());
+        assertNoTransactionDirectory(targetDirectory);
     }
 
     /** The transaction-directory namespace is reserved before an artifact can create recovery-shaped state. */
     @Test
-    void rejectsOutputStagingPrefixDuringPreflight(@TempDir Path targetDirectory) {
-        OutputArtifact stageCollision = new TestArtifact(".bs2bg-output-stage-user.json", "replacement");
-        AtomicInteger moves = new AtomicInteger();
+    void rejectsOutputStagingPrefixDuringPreflight(@TempDir Path targetDirectory) throws Exception {
+        AtomicInteger byteReads = new AtomicInteger();
+        OutputArtifact stageCollision = new CountingArtifact(".bs2bg-output-stage-user.json", "replacement",
+                byteReads);
 
-        assertThrows(IOException.class, () -> OutputArtifactPublisher.publishAll(targetDirectory,
-                List.of(stageCollision), OutputArtifactPublisher.PublicationContext.nonCancellable(),
-                (source, target) -> {
-                    moves.incrementAndGet();
-                    throw new IOException("reserved staging namespace reached transaction move");
-                }));
+        assertThrows(IOException.class,
+                () -> OutputArtifactPublisher.publishAll(targetDirectory, List.of(stageCollision)));
 
-        assertEquals(0, moves.get());
+        assertEquals(0, byteReads.get());
+        assertNoTransactionDirectory(targetDirectory);
     }
 
     /** A similarly named user folder is not publisher-owned and must survive the next export. */
@@ -155,14 +208,66 @@ final class OutputArtifactPublisherTest {
         OutputArtifactPublisher.publishAll(targetDirectory,
                 List.of(new TestArtifact("templates.ini", "published")),
                 OutputArtifactPublisher.PublicationContext.nonCancellable(),
-                (source, target) -> Files.move(source, target, StandardCopyOption.ATOMIC_MOVE,
-                        StandardCopyOption.REPLACE_EXISTING),
                 lock -> {
                     lock.close();
                     throw new IOException("injected lock-close failure");
                 });
 
         assertEquals("published", Files.readString(targetDirectory.resolve("templates.ini")));
+        assertNoTransactionDirectory(targetDirectory);
+    }
+
+    /** Accepted cancellation before staging leaves prior destinations and any interrupted journal untouched. */
+    @Test
+    void cancellationBeforeStagingLeavesInterruptedPriorTransactionUntouched(@TempDir Path targetDirectory)
+            throws Exception {
+        Path templates = targetDirectory.resolve("templates.ini");
+        Files.writeString(templates, "replacement-templates");
+        Path transaction = Files.createTempDirectory(targetDirectory, ".bs2bg-output-stage-");
+        Files.writeString(transaction.resolve("owner"),
+                "BS2BG Output transaction: " + transaction.getFileName());
+        Files.writeString(transaction.resolve("0.target"), "templates.ini");
+        Files.writeString(transaction.resolve("0.existing"), "templates.ini");
+        Files.writeString(transaction.resolve("0.backup"), "prior-templates");
+        Files.write(transaction.resolve("prepared"), ByteBuffer.allocate(Integer.BYTES).putInt(1).array());
+        AtomicInteger cancellationChecks = new AtomicInteger();
+        AtomicInteger byteReads = new AtomicInteger();
+
+        assertThrows(CancellationException.class, () -> OutputArtifactPublisher.publishAll(targetDirectory,
+                List.of(new CountingArtifact("unrelated.txt", "must-not-stage", byteReads)),
+                new OutputArtifactPublisher.PublicationContext() {
+                    @Override
+                    public void checkCancellation() {
+                        cancellationChecks.incrementAndGet();
+                        throw new CancellationException("already cancelled");
+                    }
+
+                    @Override
+                    public void beginStaging(long totalArtifacts) {
+                        throw new AssertionError("cancelled publication reached staging");
+                    }
+
+                    @Override
+                    public void reportStaged(long completedArtifacts, long totalArtifacts) {
+                        throw new AssertionError("cancelled publication reported progress");
+                    }
+
+                    @Override
+                    public boolean beginCommit() {
+                        throw new AssertionError("cancelled publication reached commit");
+                    }
+                }));
+
+        assertEquals(1, cancellationChecks.get());
+        assertEquals(0, byteReads.get());
+        assertEquals("replacement-templates", Files.readString(templates));
+        assertTrue(Files.isDirectory(transaction));
+
+        // A later non-cancelled publication recovers the prior batch and installs its own files.
+        OutputArtifactPublisher.publishAll(targetDirectory,
+                List.of(new TestArtifact("unrelated.txt", "next-publication")));
+        assertEquals("prior-templates", Files.readString(templates));
+        assertEquals("next-publication", Files.readString(targetDirectory.resolve("unrelated.txt")));
         assertNoTransactionDirectory(targetDirectory);
     }
 
@@ -202,204 +307,7 @@ final class OutputArtifactPublisherTest {
         assertNoTransactionDirectory(targetDirectory);
     }
 
-    /** Backup preparation never vacates a live destination before its atomic replacement is ready. */
-    @Test
-    void liveDestinationsRemainPresentUntilReplacementIsAtomicallyInstalled(@TempDir Path targetDirectory)
-            throws Exception {
-        ProjectGeneratedOutput output = generatedOutput("Alpha");
-        List<Path> destinations = output.getArtifacts().stream()
-                .map(artifact -> targetDirectory.resolve(artifact.getFileName())).toList();
-        for (Path destination : destinations)
-            Files.writeString(destination, "prior " + destination.getFileName());
-        AtomicInteger moves = new AtomicInteger();
-
-        IOException failure = assertThrows(IOException.class, () -> OutputArtifactPublisher.publishAll(
-                targetDirectory, output.getArtifacts(), OutputArtifactPublisher.PublicationContext.nonCancellable(),
-                (source, target) -> {
-                    if (moves.incrementAndGet() == 2) {
-                        for (Path destination : destinations) {
-                            assertTrue(Files.isRegularFile(destination),
-                                    () -> "Live destination was vacated before replacement: " + destination);
-                        }
-                        throw new IOException("injected later install failure");
-                    }
-                    Files.move(source, target, StandardCopyOption.ATOMIC_MOVE,
-                            StandardCopyOption.REPLACE_EXISTING);
-                }));
-
-        assertEquals("injected later install failure", failure.getMessage());
-        for (Path destination : destinations)
-            assertEquals("prior " + destination.getFileName(), Files.readString(destination));
-        assertNoTransactionDirectory(targetDirectory);
-    }
-
-    /** A later replacement failure restores every pre-command destination and removes staged bytes. */
-    @Test
-    void atomicPublicationFailureRollsBackTheCompleteBatch(@TempDir Path targetDirectory) throws Exception {
-        ProjectGeneratedOutput output = generatedOutput("Alpha");
-        for (OutputArtifact artifact : output.getArtifacts())
-            Files.writeString(targetDirectory.resolve(artifact.getFileName()),
-                    "prior " + artifact.getFileName());
-
-        AtomicInteger moves = new AtomicInteger();
-        assertThrows(IOException.class, () -> OutputArtifactPublisher.publishAll(targetDirectory,
-                output.getArtifacts(), OutputArtifactPublisher.PublicationContext.nonCancellable(),
-                (source, target) -> {
-                    if (moves.incrementAndGet() == 2)
-                        throw new IOException("injected move failure");
-                    Files.move(source, target, StandardCopyOption.ATOMIC_MOVE,
-                            StandardCopyOption.REPLACE_EXISTING);
-                }));
-
-        assertEquals(3, moves.get());
-        for (OutputArtifact artifact : output.getArtifacts())
-            assertEquals("prior " + artifact.getFileName(),
-                    Files.readString(targetDirectory.resolve(artifact.getFileName())));
-        assertNoTransactionDirectory(targetDirectory);
-    }
-
-    /** A move provider that reports failure after installing bytes still triggers complete rollback. */
-    @Test
-    void postSideEffectInstallFailureStillRestoresEveryPriorDestination(@TempDir Path targetDirectory)
-            throws Exception {
-        ProjectGeneratedOutput output = generatedOutput("Alpha");
-        for (OutputArtifact artifact : output.getArtifacts())
-            Files.writeString(targetDirectory.resolve(artifact.getFileName()),
-                    "prior " + artifact.getFileName());
-        AtomicInteger moves = new AtomicInteger();
-
-        assertThrows(IOException.class, () -> OutputArtifactPublisher.publishAll(targetDirectory,
-                output.getArtifacts(), OutputArtifactPublisher.PublicationContext.nonCancellable(),
-                (source, target) -> {
-                    int move = moves.incrementAndGet();
-                    Files.move(source, target, StandardCopyOption.ATOMIC_MOVE,
-                            StandardCopyOption.REPLACE_EXISTING);
-                    if (move == 1)
-                        throw new IOException("injected post-side-effect failure");
-                }));
-
-        for (OutputArtifact artifact : output.getArtifacts())
-            assertEquals("prior " + artifact.getFileName(),
-                    Files.readString(targetDirectory.resolve(artifact.getFileName())));
-        assertNoTransactionDirectory(targetDirectory);
-    }
-
-    /**
-     * A later publication recovers the complete prior batch after a child process stops between replacements.
-     *
-     * @param targetDirectory isolated Output destination shared with the interrupted child process
-     * @throws Exception when process coordination, publication, or inspection fails
-     */
-    @Test
-    void nextPublicationRecoversPriorBatchAfterProcessStopsBetweenReplacements(@TempDir Path targetDirectory)
-            throws Exception {
-        Path templates = targetDirectory.resolve("templates.ini");
-        Path newlyInstalled = targetDirectory.resolve("newly-installed.txt");
-        Path morphs = targetDirectory.resolve("morphs.ini");
-        Files.writeString(templates, "prior-templates");
-        Files.writeString(morphs, "prior-morphs");
-        Process child = null;
-        try {
-            child = new ProcessBuilder(javaExecutable(), "-cp", testClassPath(),
-                    OutputPublicationInterruptionProbe.class.getName(), targetDirectory.toString())
-                    .redirectErrorStream(true)
-                    .start();
-
-            assertTrue(child.waitFor(Duration.ofSeconds(10)), "interruption probe did not stop");
-            assertEquals(OutputPublicationInterruptionProbe.INTERRUPTED_EXIT_CODE, child.exitValue(),
-                    readOutput(child));
-            assertEquals("replacement-templates", Files.readString(templates));
-            assertEquals("replacement-new", Files.readString(newlyInstalled));
-            assertEquals("prior-morphs", Files.readString(morphs));
-
-            OutputArtifactPublisher.publishAll(targetDirectory,
-                    List.of(new TestArtifact("unrelated.txt", "next-publication")));
-
-            assertEquals("prior-templates", Files.readString(templates));
-            assertFalse(Files.exists(newlyInstalled));
-            assertEquals("prior-morphs", Files.readString(morphs));
-            assertEquals("next-publication", Files.readString(targetDirectory.resolve("unrelated.txt")));
-            assertNoTransactionDirectory(targetDirectory);
-        } finally {
-            if (child != null && child.isAlive()) {
-                child.destroyForcibly();
-                child.waitFor(Duration.ofSeconds(10));
-            }
-        }
-    }
-
-    /**
-     * An already accepted cancellation leaves an interrupted prior transaction untouched for a later retry.
-     *
-     * @param targetDirectory isolated Output destination shared with the interrupted child process
-     * @throws Exception when process coordination, cancellation, or inspection fails
-     */
-    @Test
-    void acceptedCancellationDoesNotRecoverInterruptedPriorTransaction(@TempDir Path targetDirectory)
-            throws Exception {
-        Path templates = targetDirectory.resolve("templates.ini");
-        Path newlyInstalled = targetDirectory.resolve("newly-installed.txt");
-        Path morphs = targetDirectory.resolve("morphs.ini");
-        Files.writeString(templates, "prior-templates");
-        Files.writeString(morphs, "prior-morphs");
-        Process child = null;
-        try {
-            child = new ProcessBuilder(javaExecutable(), "-cp", testClassPath(),
-                    OutputPublicationInterruptionProbe.class.getName(), targetDirectory.toString())
-                    .redirectErrorStream(true)
-                    .start();
-            assertTrue(child.waitFor(Duration.ofSeconds(10)), "interruption probe did not stop");
-            assertEquals(OutputPublicationInterruptionProbe.INTERRUPTED_EXIT_CODE, child.exitValue(),
-                    readOutput(child));
-            AtomicInteger cancellationChecks = new AtomicInteger();
-
-            assertThrows(CancellationException.class, () -> OutputArtifactPublisher.publishAll(targetDirectory,
-                    List.of(new TestArtifact("unrelated.txt", "must-not-stage")),
-                    new OutputArtifactPublisher.PublicationContext() {
-                        @Override
-                        public void checkCancellation() {
-                            cancellationChecks.incrementAndGet();
-                            throw new CancellationException("already cancelled");
-                        }
-
-                        @Override
-                        public void beginStaging(long totalArtifacts) {
-                            throw new AssertionError("cancelled publication reached staging");
-                        }
-
-                        @Override
-                        public void reportStaged(long completedArtifacts, long totalArtifacts) {
-                            throw new AssertionError("cancelled publication reported progress");
-                        }
-
-                        @Override
-                        public boolean beginCommit() {
-                            throw new AssertionError("cancelled publication reached commit");
-                        }
-                    }));
-
-            assertEquals(1, cancellationChecks.get());
-            assertEquals("replacement-templates", Files.readString(templates));
-            assertEquals("replacement-new", Files.readString(newlyInstalled));
-            assertEquals("prior-morphs", Files.readString(morphs));
-            try (var entries = Files.list(targetDirectory)) {
-                assertEquals(1, entries.filter(path -> path.getFileName().toString()
-                        .startsWith(".bs2bg-output-stage-")).count());
-            }
-        } finally {
-            if (child != null && child.isAlive()) {
-                child.destroyForcibly();
-                child.waitFor(Duration.ofSeconds(10));
-            }
-        }
-    }
-
-    /**
-     * Committed cleanup residue retains the complete installed batch before the next real publication proceeds.
-     *
-     * @param targetDirectory isolated Output destination and recovery-journal owner
-     * @throws Exception when publication, fixture construction, recovery, or inspection fails
-     */
+    /** Committed cleanup residue retains the complete installed batch before the next real publication proceeds. */
     @Test
     void committedCleanupResidueRetainsNewBatchBeforeNextPublication(@TempDir Path targetDirectory)
             throws Exception {
@@ -430,6 +338,75 @@ final class OutputArtifactPublisherTest {
         assertNoTransactionDirectory(targetDirectory);
     }
 
+    /** Cooperative cancellation aborts promptly while another OS process holds the Output directory lock. */
+    @Test
+    void cancelsPromptlyWhileWaitingForOutputDirectoryLock(@TempDir Path targetDirectory) throws Exception {
+        Path prior = targetDirectory.resolve("templates.ini");
+        Files.writeString(prior, "prior");
+        Path ready = targetDirectory.resolve("holder.ready");
+        Path release = targetDirectory.resolve("holder.release");
+        Process holder = null;
+        try {
+            holder = new ProcessBuilder(javaExecutable(), "-cp", testClassPath(),
+                    OutputLockHolder.class.getName(), targetDirectory.toString(),
+                    ready.toString(), release.toString())
+                    .redirectErrorStream(true)
+                    .start();
+            assertTrue(awaitFile(ready, Duration.ofSeconds(10)), "child did not acquire the Output lock");
+
+            AtomicInteger polls = new AtomicInteger();
+            AtomicInteger byteReads = new AtomicInteger();
+            CancellationException cancelled = assertThrows(CancellationException.class,
+                    () -> OutputArtifactPublisher.publishAll(targetDirectory,
+                            List.of(new CountingArtifact("templates.ini", "replacement", byteReads)),
+                            new OutputArtifactPublisher.PublicationContext() {
+                                @Override
+                                public void checkCancellation() {
+                                    if (polls.incrementAndGet() >= 3)
+                                        throw new CancellationException("cancelled while waiting for Output lock");
+                                }
+
+                                @Override
+                                public void beginStaging(long totalArtifacts) {
+                                    throw new AssertionError("cancelled lock wait reached staging");
+                                }
+
+                                @Override
+                                public void reportStaged(long completedArtifacts, long totalArtifacts) {
+                                    throw new AssertionError("cancelled lock wait reported progress");
+                                }
+
+                                @Override
+                                public boolean beginCommit() {
+                                    throw new AssertionError("cancelled lock wait reached commit");
+                                }
+                            }));
+
+            assertEquals("cancelled while waiting for Output lock", cancelled.getMessage());
+            assertEquals(3, polls.get());
+            assertEquals(0, byteReads.get());
+            assertTrue(holder.isAlive(), "lock wait only cancelled after the holder exited");
+            assertEquals("prior", Files.readString(prior));
+            assertNoTransactionDirectory(targetDirectory);
+
+            Files.writeString(release, "release");
+            assertTrue(holder.waitFor(Duration.ofSeconds(10)), "holder did not release the Output lock");
+            assertEquals(0, holder.exitValue(), readOutput(holder));
+
+            // Subsequent publication succeeds cleanly, proving cancelled lock acquisition closed its channel.
+            OutputArtifactPublisher.publishAll(targetDirectory,
+                    List.of(new TestArtifact("templates.ini", "after-release")));
+            assertEquals("after-release", Files.readString(prior));
+            assertNoTransactionDirectory(targetDirectory);
+        } finally {
+            Files.writeString(release, "release");
+            if (holder != null && !holder.waitFor(Duration.ofSeconds(10))) {
+                holder.destroyForcibly();
+                holder.waitFor(Duration.ofSeconds(10));
+            }
+        }
+    }
+
     /** Generates one accepted output value with the requested canonical Slider Preset order. */
     private static ProjectGeneratedOutput generatedOutput(String... names) {
         ProjectSession session = ProjectSessions.create(emptySettings());
@@ -444,6 +421,38 @@ final class OutputArtifactPublisherTest {
         try (var entries = Files.list(targetDirectory)) {
             assertEquals(0, entries.filter(path -> path.getFileName().toString()
                     .startsWith(".bs2bg-output-stage-")).count());
+        }
+    }
+
+    /** Child-JVM entry point that holds the production Output directory lock until signaled to release. */
+    public static final class OutputLockHolder {
+        private OutputLockHolder() {
+        }
+
+        /**
+         * Acquires {@code .bs2bg-output.lock}, creates the ready marker, and holds the lock until the release marker
+         * appears.
+         *
+         * @param arguments target directory, ready-marker path, and release-marker path
+         * @throws Exception when locking or file coordination fails
+         */
+        public static void main(String[] arguments) throws Exception {
+            Path directory = Path.of(arguments[0]);
+            Path ready = Path.of(arguments[1]);
+            Path release = Path.of(arguments[2]);
+            TransactionalDirectoryPublisher publisher = new TransactionalDirectoryPublisher(
+                    ".bs2bg-output.lock",
+                    ".bs2bg-output-stage-",
+                    "BS2BG Output transaction: ",
+                    "Output");
+            try (DirectoryTransactionLock _ = publisher.acquire(directory)) {
+                Files.writeString(ready, "locked");
+                Instant deadline = Instant.now().plus(Duration.ofSeconds(30));
+                while (Instant.now().isBefore(deadline) && !Files.exists(release))
+                    Thread.sleep(20);
+                if (!Files.exists(release))
+                    throw new IllegalStateException("Output lock holder timed out waiting for release");
+            }
         }
     }
 
@@ -475,6 +484,28 @@ final class OutputArtifactPublisherTest {
         @Override
         public String getText() {
             return new String(bytes, StandardCharsets.UTF_8);
+        }
+    }
+
+    /** Artifact whose byte reads are counted to prove preflight and pre-staging cancellation stay lazy. */
+    private record CountingArtifact(String fileName, String text, AtomicInteger byteReads) implements OutputArtifact {
+        /** {@inheritDoc} */
+        @Override
+        public String getFileName() {
+            return fileName;
+        }
+
+        /** {@inheritDoc} */
+        @Override
+        public byte[] getBytes() {
+            byteReads.incrementAndGet();
+            return text.getBytes(StandardCharsets.UTF_8);
+        }
+
+        /** {@inheritDoc} */
+        @Override
+        public String getText() {
+            return text;
         }
     }
 }
