@@ -27,7 +27,6 @@ import com.asdasfa.jbs2bg.workbench.output.OutputFeature;
 import com.asdasfa.jbs2bg.workbench.settings.SettingsArea;
 import com.asdasfa.jbs2bg.workbench.settings.SettingsFeature;
 import com.asdasfa.jbs2bg.workbench.settings.SettingsJobRunner;
-import com.asdasfa.jbs2bg.workbench.settings.SettingsShellPort;
 
 import javafx.event.EventHandler;
 import javafx.fxml.FXML;
@@ -150,8 +149,10 @@ public final class WorkbenchController {
     private MorphsFeature morphsFeature;
     private NpcDatabaseFeature npcDatabaseFeature;
     private SettingsFeature settingsFeature;
-    // Admits, runs, retries, and settles Settings persistence; the shell keeps only the token-keyed close continuation.
+    // Admits, runs, retries, and settles Settings persistence; observed by SettingsArea and WorkbenchCloseCoordinator.
     private SettingsJobRunner settingsJobs;
+    // Owns window close, active-job shutdown waiting, dirty-Settings close continuations, and deferred refreshes.
+    private WorkbenchCloseCoordinator closeCoordinator;
     // The one Settings store from the attach environment; features read it, only Settings effects publish to it.
     private Settings settings;
     private OutputFeature outputFeature;
@@ -165,17 +166,10 @@ public final class WorkbenchController {
     // Built in attach with the Stage; classifies the focus owner and realizes semantic focus targets.
     private WorkbenchFocusPolicy focusPolicy;
     private JavaFxWorkbenchAppearance appearanceAdapter;
-    private boolean finalClose;
     private long renderedProjectSequence;
     private WorkbenchProjectFlow.Intent activeOperation;
     private JobCoordinator.Subscription jobSubscription;
     private long renderedTerminalAttemptId;
-    private boolean closeAfterActiveJob;
-    private SettingsCloseContinuation settingsCloseContinuation;
-    // Set only while the close lifecycle dispatches its Save; the first Settings job admitted meanwhile carries it.
-    private WorkbenchNavigation.FocusTarget pendingCloseSaveTarget;
-    // Settings publication may beat a competing shutdown gate; derived refresh waits until admission resumes.
-    private boolean settingsRefreshDeferred;
     // The four Area modules, each loaded from its own FXML in attach and keyed by the Area it renders.
     private final Map<WorkbenchNavigation.Area, WorkbenchArea> areaModules =
             new EnumMap<>(WorkbenchNavigation.Area.class);
@@ -326,24 +320,7 @@ public final class WorkbenchController {
         npcDatabaseFeature = new NpcDatabaseFeature(projectFlow, typeAheadClock);
         settingsFeature = new SettingsFeature(settings, environment.settingsStartup(),
                 environment.preferencesDirectory(), environment.migrationPolicy());
-        settingsJobs = new SettingsJobRunner(settingsFeature, settings, projectFlow.jobs(),
-                new SettingsJobRunner.Listener() {
-                    /**
-                     * Lets the Settings Area render the settled job (refresh, then chain any follow-up), and only
-                     * then continues any close waiting on it.
-                     */
-                    @Override
-                    public void completed(SettingsFeature.Effect effect, SettingsFeature.Update update) {
-                        settingsArea.completeJob(effect, update);
-                        continueSettingsClose(effect, update);
-                    }
-
-                    /** Keeps a pending close attached to the retried Save. */
-                    @Override
-                    public void recaptured(SettingsFeature.Effect previous, SettingsFeature.Effect replacement) {
-                        transferSettingsClose(previous, replacement);
-                    }
-                });
+        settingsJobs = new SettingsJobRunner(settingsFeature, settings, projectFlow.jobs());
         outputFeature = new OutputFeature(projectFlow, () -> new OutputFeature.GenerationSettings(
                 settings.snapshot(), settingsFeature.frame().omitRedundantSliders()));
         stage = Objects.requireNonNull(ownerStage, "ownerStage");
@@ -393,8 +370,10 @@ public final class WorkbenchController {
                 launcher -> focusPolicy.restoreAfterSatellite(launcher,
                         WorkbenchNavigation.Landmark.PRIMARY_CONTENT));
         // Every feature exists by now, so the Areas load next, before any configure step can render. The Morphs
-        // and NPC Database Areas bind their own inspector thumbnails to the shared viewer.
+        // and NPC Database Areas bind their own inspector thumbnails to the shared viewer. SettingsArea subscribes to
+        // settingsJobs during load, before closeCoordinator subscribes, so Settings controls paint first.
         loadAreas(portraits);
+        closeCoordinator = new WorkbenchCloseCoordinator(projectFlow, settingsFeature, settingsJobs, new CloseHost());
         configureProjectCommands();
         configureNavigation();
         configureDrawerGeometry();
@@ -402,9 +381,9 @@ public final class WorkbenchController {
         configureAppearance(initialChoice, themeStore, environment.appearancePreferences());
         configureSemanticIcons();
         stage.setOnCloseRequest(event -> {
-            if (!finalClose) {
+            if (!closeCoordinator.isFinalClose()) {
                 event.consume();
-                dispatch(WorkbenchProjectFlow.Intent.CLOSE);
+                closeCoordinator.requestClose();
             }
         });
         jobSubscription = projectFlow.jobs().observe(this::renderJobFrame);
@@ -413,6 +392,8 @@ public final class WorkbenchController {
             satellites.dismissAll();
             appearanceAdapter.close();
             jobSubscription.close();
+            closeCoordinator.close();
+            settingsArea.close();
             outputDrawer.close();
         });
         renderedProjectSequence = projectFlow.frame().sequence();
@@ -465,7 +446,7 @@ public final class WorkbenchController {
         openProjectMenuItem.setOnAction(event -> dispatch(WorkbenchProjectFlow.Intent.OPEN));
         saveProjectMenuItem.setOnAction(event -> dispatch(WorkbenchProjectFlow.Intent.SAVE));
         saveAsProjectMenuItem.setOnAction(event -> dispatch(WorkbenchProjectFlow.Intent.SAVE_AS));
-        exitMenuItem.setOnAction(event -> dispatch(WorkbenchProjectFlow.Intent.CLOSE));
+        exitMenuItem.setOnAction(event -> closeCoordinator.requestClose());
     }
 
     /**
@@ -488,7 +469,7 @@ public final class WorkbenchController {
      *                  inspector thumbnails
      */
     private void loadAreas(NpcPortraitViewer portraits) {
-        SettingsShellPort shell = new AreaShell();
+        ShellPort shell = new AreaShell();
         AreaLoader.Loaded<TemplatesArea> templates = TemplatesArea.load(templatesFeature, pipeline, shell, uiaLists,
                 settings::snapshot, stage.renderScaleYProperty());
         templatesArea = templates.area();
@@ -501,7 +482,7 @@ public final class WorkbenchController {
         // can return to it.
         focusPolicy.landmark(morphsArea.focusNode(WorkbenchNavigation.Landmark.NPC_DATABASE_LAUNCHER),
                 WorkbenchNavigation.Landmark.NPC_DATABASE_LAUNCHER);
-        AreaLoader.Loaded<SettingsArea> settings = SettingsArea.load(settingsFeature, pipeline, shell);
+        AreaLoader.Loaded<SettingsArea> settings = SettingsArea.load(settingsFeature, settingsJobs, pipeline, shell);
         settingsArea = settings.area();
         mountArea(WorkbenchNavigation.Area.SETTINGS, settings);
         AreaLoader.Loaded<NpcDatabaseArea> npcDatabase = NpcDatabaseArea.load(npcDatabaseFeature, projectFlow.jobs(),
@@ -588,53 +569,20 @@ public final class WorkbenchController {
     }
 
     /**
-     * The shell side of the {@link ShellPort} and its Settings extension ({@link SettingsShellPort}): Areas and the
-     * Output drawer reach shell-owned work (feedback, the Settings job runner, the close continuation, navigation) and
-     * other Areas' refreshes only through these requests.
+     * The shell side of the {@link ShellPort}: Areas and the Output drawer reach shell-owned work (feedback,
+     * navigation, focus) and other Areas' refreshes only through these requests.
      */
-    private final class AreaShell implements SettingsShellPort {
+    private final class AreaShell implements ShellPort {
         /** Applies an Area-worded publication to the one feedback model and renders the frame it returns. */
         @Override
         public void publishFeedback(Function<WorkbenchFeedback, WorkbenchFeedback.Frame> publication) {
             renderFeedback(publication.apply(feedback));
         }
 
-        /**
-         * Admits one Settings worker effect through the runner, attaching the close continuation first when the
-         * close lifecycle is dispatching its Save, so even an inline completion finds it. A refused admission drops
-         * that continuation again.
-         */
-        @Override
-        public boolean submitSettingsEffect(SettingsFeature.Effect effect) {
-            if (pendingCloseSaveTarget != null) {
-                settingsCloseContinuation = new SettingsCloseContinuation(effect.token(), pendingCloseSaveTarget);
-                pendingCloseSaveTarget = null;
-            }
-            boolean admitted = settingsJobs.submit(effect);
-            if (!admitted && settingsCloseContinuation != null
-                    && settingsCloseContinuation.effectToken() == effect.token())
-                settingsCloseContinuation = null;
-            return admitted;
-        }
-
         /** Re-renders Output against its refreshed generation settings. */
         @Override
         public void generationSettingsChanged() {
             outputDrawer.refreshGenerationSettings();
-        }
-
-        /**
-         * Refreshes every Settings-dependent feature after a publication, or defers the refresh while a shutdown
-         * holds admission; a preference-only publication refreshes Output alone.
-         */
-        @Override
-        public void settingsPublished(boolean pair) {
-            if (jobFrame().shutdownRequested())
-                settingsRefreshDeferred = true;
-            else if (!pair)
-                outputDrawer.refreshGenerationSettings();
-            else
-                refreshPublishedSettings();
         }
 
         /** Reveals Output through navigation; the automatic reveal carries no focus effect. */
@@ -708,39 +656,61 @@ public final class WorkbenchController {
     }
 
     /**
-     * Continues a confirmed Close only after the Save it waits on succeeded; a failed or cancelled Save keeps the
-     * continuation so an explicit retry can still close. Touches only the feature update and semantic focus.
-     *
-     * @param effect the worker effect that settled
-     * @param update the feature update after completion or cancellation
+     * Narrow host adapter exposing shell-owned focus, modals, Activity, surface refreshes, Project close, and window
+     * close to {@link WorkbenchCloseCoordinator}.
      */
-    private void continueSettingsClose(SettingsFeature.Effect effect, SettingsFeature.Update update) {
-        SettingsCloseContinuation close = settingsCloseContinuation != null
-                && settingsCloseContinuation.effectToken() == effect.token() ? settingsCloseContinuation : null;
-        if (close != null) {
-            if (update.accepted() && update.frame().outcome() == SettingsFeature.OutcomeKind.SAVED) {
-                settingsCloseContinuation = null;
-                requestFocus(close.returnTarget());
-                dispatchProject(WorkbenchProjectFlow.Intent.CLOSE);
-            }
+    private final class CloseHost implements WorkbenchCloseCoordinator.Host {
+        /** Classifies the current focus owner through the shell's focus policy. */
+        @Override
+        public WorkbenchNavigation.FocusTarget currentFocus() {
+            return currentSemanticFocus();
+        }
+
+        /** Requests the target through the shell's focus policy, with its Area-default fallback. */
+        @Override
+        public void requestFocus(WorkbenchNavigation.FocusTarget target) {
+            WorkbenchController.this.requestFocus(Objects.requireNonNull(target, "target"));
+        }
+
+        /** Presents the dirty-Settings confirmation modal through the shared dispatch pipeline. */
+        @Override
+        public WorkbenchFeedback.DialogAction confirmDirtySettings(WorkbenchFeedback.DialogSpec spec) {
+            return pipeline.confirm(Objects.requireNonNull(spec, "spec"));
+        }
+
+        /** Publishes one durable Activity notification and renders the resulting feedback frame. */
+        @Override
+        public void publishActivity(WorkbenchFeedback.Notification notification) {
+            renderFeedback(feedback.publishActivity(Objects.requireNonNull(notification, "notification")));
+        }
+
+        /**
+         * Refreshes Settings-dependent JavaFX surfaces after {@link WorkbenchCloseCoordinator} has already refreshed
+         * {@link WorkbenchProjectFlow} for a pair publication.
+         */
+        @Override
+        public void refreshSettings(boolean pair) {
+            if (pair)
+                refreshPublishedSettings();
+            else
+                outputDrawer.refreshGenerationSettings();
+        }
+
+        /** Runs the Project close lifecycle through the shared Project effect loop. */
+        @Override
+        public void dispatchProjectClose() {
+            dispatchProject(WorkbenchProjectFlow.Intent.CLOSE);
+        }
+
+        /** Closes the host Stage once the Project flow has committed its closed state. */
+        @Override
+        public void closeWindow() {
+            platform.closeWindow(stage);
         }
     }
 
-    /**
-     * Moves a pending close onto the effect that a Settings retry recaptured, keeping the same user intent and
-     * focus target.
-     *
-     * @param previous    the failed effect being retried
-     * @param replacement the recaptured effect that runs instead
-     */
-    private void transferSettingsClose(SettingsFeature.Effect previous, SettingsFeature.Effect replacement) {
-        if (settingsCloseContinuation != null && settingsCloseContinuation.effectToken() == previous.token())
-            settingsCloseContinuation = settingsCloseContinuation.forEffect(replacement.token());
-    }
-
-    /** Reprojects every Settings-dependent feature after the live pair is published. */
+    /** Reprojects every Settings-dependent JavaFX surface after WorkbenchCloseCoordinator refreshed Project flow. */
     private void refreshPublishedSettings() {
-        projectFlow.refreshSettings();
         WorkbenchProjectFlow.Frame projectFrame = projectFlow.frame();
         // Settings-driven derived choices are not a second user Project command and must not create generic Activity.
         renderedProjectSequence = projectFrame.sequence();
@@ -1150,16 +1120,12 @@ public final class WorkbenchController {
     }
 
     /**
-     * Dispatches one Project intent, renders its frame, and completes any chained tokenized platform effects.
+     * Dispatches one Project intent, routing Close through {@link WorkbenchCloseCoordinator} and every other intent
+     * directly to the Project flow.
      */
     private void dispatch(WorkbenchProjectFlow.Intent intent) {
-        if (intent == WorkbenchProjectFlow.Intent.CLOSE && jobFrame().active()) {
-            closeAfterActiveJob = true;
-            projectFlow.jobs().requestShutdown();
-            return;
-        }
-        if (intent == WorkbenchProjectFlow.Intent.CLOSE && settingsFeature.frame().dirty()) {
-            confirmDirtySettingsClose();
+        if (intent == WorkbenchProjectFlow.Intent.CLOSE) {
+            closeCoordinator.requestClose();
             return;
         }
         dispatchProject(intent);
@@ -1175,38 +1141,6 @@ public final class WorkbenchController {
         }
     }
 
-    /** Offers Save, Discard, and Cancel for dirty Settings before entering the ordinary Project close flow. */
-    private void confirmDirtySettingsClose() {
-        WorkbenchNavigation.FocusTarget returnTarget = currentSemanticFocus();
-        WorkbenchFeedback.DialogSpec spec = WorkbenchFeedback.DialogSpec.unsavedClose(
-                "Save Settings before closing?", "Closing now would discard unsaved Settings changes.");
-        WorkbenchFeedback.DialogAction action = pipeline.confirm(spec);
-        if (action == WorkbenchFeedback.DialogAction.CANCEL) {
-            renderFeedback(feedback.publishActivity(new WorkbenchFeedback.Notification(
-                    "Close Workbench", WorkbenchFeedback.Severity.INFORMATION, "Close Workbench cancelled.",
-                    WorkbenchFeedback.Disposition.CANCELLED)));
-            requestFocus(returnTarget);
-            return;
-        }
-        if (action == WorkbenchFeedback.DialogAction.DISCARD) {
-            dispatchProject(WorkbenchProjectFlow.Intent.CLOSE);
-            return;
-        }
-        // The Save goes through the Settings Area like any other; the shell port attaches the close continuation to
-        // the job it admits, before an inline completion could look for it.
-        SettingsFeature.Update save;
-        pendingCloseSaveTarget = returnTarget;
-        try {
-            save = settingsArea.dispatch(new SettingsFeature.Save());
-        } finally {
-            pendingCloseSaveTarget = null;
-        }
-        if (!save.accepted() || save.effect().isEmpty()) {
-            requestFocus(returnTarget);
-            return;
-        }
-    }
-
     /**
      * Completes synchronous platform effects in order while restoring their semantic launcher focus.
      */
@@ -1216,22 +1150,13 @@ public final class WorkbenchController {
         while (true) {
             render(current.frame());
             if (current.effect().isEmpty()) {
-                if (activeOperation == WorkbenchProjectFlow.Intent.CLOSE
-                        && jobFrame().shutdownRequested()
-                        && !current.frame().closed()) {
-                    closeAfterActiveJob = false;
-                    projectFlow.jobs().resumeAfterShutdown();
-                }
                 if (returnTarget != null)
                     requestFocus(returnTarget);
                 return;
             }
             WorkbenchProjectFlow.Effect effect = current.effect().orElseThrow();
-            if (effect.kind() == WorkbenchProjectFlow.EffectKind.CLOSE_WINDOW) {
-                finalClose = true;
-                platform.closeWindow(stage);
+            if (effect.kind() == WorkbenchProjectFlow.EffectKind.CLOSE_WINDOW)
                 return;
-            }
             returnTarget = currentSemanticFocus();
             var dialogSpec = ProjectEffectDialogs.spec(effect.kind());
             // Choosers complete without a dialog; confirmations run the pipeline's pending-dialog round-trip.
@@ -1387,28 +1312,10 @@ public final class WorkbenchController {
             if (terminal.id().value() > renderedTerminalAttemptId) {
                 renderedTerminalAttemptId = terminal.id().value();
                 renderTerminalJob(terminal);
-                restoreSettingsCloseFocus(terminal);
-            }
-            if (projectFrame.closed() && activeOperation == null && !finalClose) {
-                // Asynchronous close-after-save has no dispatch stack left to consume a CLOSE_WINDOW effect.
-                finalClose = true;
-                closeAfterActiveJob = false;
-                platform.closeWindow(stage);
-                return;
             }
         }
 
-        if (closeAfterActiveJob && frame.shutdownReady()) {
-            closeAfterActiveJob = false;
-            // The settled job no longer needs the shutdown gate; a confirmed Save must be able to claim admission.
-            if (!projectFlow.jobs().resumeAfterShutdown())
-                throw new IllegalStateException("Shutdown-ready coordinator could not resume before Close");
-            if (settingsRefreshDeferred) {
-                settingsRefreshDeferred = false;
-                refreshPublishedSettings();
-            }
-            dispatch(WorkbenchProjectFlow.Intent.CLOSE);
-        }
+        closeCoordinator.onJobFrame(frame);
     }
 
     /**
@@ -1482,15 +1389,6 @@ public final class WorkbenchController {
 
         if (attempt.lifecycle() == JobCoordinator.Lifecycle.FAILED)
             showJobFailure(attempt);
-    }
-
-    /** Restores a retained Settings close target only after terminal rendering has re-enabled its controls. */
-    private void restoreSettingsCloseFocus(JobCoordinator.Attempt attempt) {
-        if (settingsCloseContinuation != null
-                && attempt.operation().name().equals(SettingsJobRunner.SAVE_OPERATION)
-                && (attempt.lifecycle() == JobCoordinator.Lifecycle.FAILED
-                || attempt.lifecycle() == JobCoordinator.Lifecycle.CANCELLED))
-            requestFocus(settingsCloseContinuation.returnTarget());
     }
 
     /**
@@ -1635,21 +1533,6 @@ public final class WorkbenchController {
         private OperationDescription {
             Objects.requireNonNull(name, "name");
             Objects.requireNonNull(completedText, "completedText");
-        }
-    }
-
-    /** Token-keyed close intent retained across one failed or cancelled Settings Save and its explicit retries. */
-    private record SettingsCloseContinuation(long effectToken, WorkbenchNavigation.FocusTarget returnTarget) {
-        /** Requires a positive effect token and stable semantic return target. */
-        private SettingsCloseContinuation {
-            if (effectToken <= 0)
-                throw new IllegalArgumentException("effectToken must be positive");
-            Objects.requireNonNull(returnTarget, "returnTarget");
-        }
-
-        /** Transfers the same user close intent and focus target to a freshly recaptured retry effect. */
-        private SettingsCloseContinuation forEffect(long token) {
-            return new SettingsCloseContinuation(token, returnTarget);
         }
     }
 

@@ -13,9 +13,8 @@ import javafx.scene.Node;
  * Area injects this port through its constructor, and so does the Output drawer, which is not an Area but follows the
  * same rule. Every method runs on the JavaFX Application Thread.
  * <p>
- * The port grows one request at a time as Areas are extracted; a request belongs here only when an Area makes it.
- * A request typed by one Area's own feature types extends this port in that Area's package instead
- * ({@code workbench.settings.SettingsShellPort}), so this contract type depends on no Area package.
+ * The port grows one request at a time as Areas are extracted; a request belongs here only when an Area makes it,
+ * and no method references an Area package.
  */
 public interface ShellPort {
 
@@ -33,15 +32,6 @@ public interface ShellPort {
      * settings now.
      */
     void generationSettingsChanged();
-
-    /**
-     * Reports a settled Settings job that published new Settings, so every Settings-dependent part of the Workbench
-     * refreshes. The shell defers the refresh while a shutdown holds job admission.
-     *
-     * @param pair true when the Standard and UUNP pair was published (Save, Reload or recovery); false when only the
-     *             generation preference changed
-     */
-    void settingsPublished(boolean pair);
 
     /**
      * Reveals the Output drawer through the shell's navigation, after a Generate published fresh Output. The reveal is

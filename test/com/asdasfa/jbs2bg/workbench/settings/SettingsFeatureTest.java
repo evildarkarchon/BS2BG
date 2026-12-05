@@ -613,4 +613,33 @@ final class SettingsFeatureTest {
         assertTrue(feature.frame().notices().stream()
                 .anyMatch(notice -> notice.code().equals("GENERATION_PREFERENCES_IO_FAILED")));
     }
+
+    /** Dismissing a failure notice resets outcome to NONE so synchronous feedback does not replay FAILED. */
+    @Test
+    void dismissNoticeAfterFailedSaveResetsOutcomeToNone(@TempDir Path directory) throws Exception {
+        Settings store = new Settings(directory);
+        Settings.InitializationResult startup = store.reload();
+        assertTrue(startup.isSuccessful());
+        SettingsFeature feature = new SettingsFeature(store, startup);
+        assertTrue(feature.dispatch(new SettingsFeature.EditEntry(
+                "Waist", "Waist", Optional.of("0"), Optional.of("1"), Optional.of("2"), false)).accepted());
+        SettingsFeature.SaveEffect save = assertInstanceOf(SettingsFeature.SaveEffect.class,
+                feature.dispatch(new SettingsFeature.Save()).effect().orElseThrow());
+        Files.deleteIfExists(directory.resolve("settings.json"));
+        Files.deleteIfExists(directory.resolve("settings_UUNP.json"));
+        Files.deleteIfExists(directory.resolve(".bs2bg-settings.lock"));
+        Files.delete(directory);
+
+        SettingsFeature.Update failed = feature.complete(
+                new SettingsFeature.SaveCompletion(save.token(), store.persist(save.replacement())));
+        assertEquals(SettingsFeature.OutcomeKind.FAILED, failed.frame().outcome());
+        assertFalse(failed.frame().notices().isEmpty());
+
+        SettingsFeature.Update dismissed = feature.dispatch(new SettingsFeature.DismissNotice());
+
+        assertTrue(dismissed.accepted());
+        assertTrue(dismissed.frame().notices().isEmpty());
+        assertEquals(SettingsFeature.OutcomeKind.NONE, dismissed.frame().outcome());
+        assertTrue(dismissed.frame().dirty());
+    }
 }

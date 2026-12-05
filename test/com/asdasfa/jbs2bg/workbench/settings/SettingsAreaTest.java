@@ -49,12 +49,8 @@ class SettingsAreaTest extends AreaTest<SettingsArea> {
         WorkbenchEnvironment environment = collaborators.environment();
         feature = new SettingsFeature(environment.settings(), environment.settingsStartup(),
                 environment.preferencesDirectory(), environment.migrationPolicy());
-        // The Settings Area takes the Settings extension of the port, which the recording port implements.
-        AreaLoader.Loaded<SettingsArea> loaded = SettingsArea.load(feature, collaborators.pipeline(), shell);
-        SettingsJobRunner runner = new SettingsJobRunner(feature, environment.settings(), collaborators.flow().jobs(),
-                loaded.area()::completeJob);
-        shell.runSettingsJobsWith(runner::submit);
-        return loaded;
+        SettingsJobRunner runner = new SettingsJobRunner(feature, environment.settings(), collaborators.flow().jobs());
+        return SettingsArea.load(feature, runner, collaborators.pipeline(), shell);
     }
 
     /** @return the feature's live availability, as the shell's context reads it */
@@ -204,11 +200,11 @@ class SettingsAreaTest extends AreaTest<SettingsArea> {
     }
 
     /**
-     * A Save runs through the shell's job runner, and once it settles the Area asks the shell to refresh everything
-     * that depends on the published Settings pair.
+     * A Save submits directly to the shared Settings job runner, and once it settles the Area's observer renders the
+     * clean controls without routing Settings publication through the shell port.
      */
     @Test
-    void settledSaveAsksTheShellToRefreshEverySettingsDependentArea() throws Exception {
+    void settledSaveSubmitsToRunnerAndRendersCleanControls() throws Exception {
         assertTrue(fixture().startup().isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
@@ -218,10 +214,12 @@ class SettingsAreaTest extends AreaTest<SettingsArea> {
             host(jobs);
             publication.runNext();
             editWaistMultiplier("2");
+            int beforeSave = shell.requests().size();
             hosted().<Button>node("saveSettingsButton").fire();
 
             assertTrue(jobs.frame().active());
-            assertEquals("submitSettingsEffect(SaveEffect)", shell.requests().getLast());
+            assertEquals("Save Settings", jobs.frame().attempt().orElseThrow().operation().name());
+            assertEquals(beforeSave, shell.requests().size());
         });
 
         worker.runNextAsync().join();
@@ -233,9 +231,52 @@ class SettingsAreaTest extends AreaTest<SettingsArea> {
 
             assertFalse(jobs.frame().active());
             assertEquals(2f, fixture().settings().getMultiplier("Waist"));
-            assertEquals("settingsPublished(pair=true)", shell.requests().getLast());
             assertFalse(hosted().<Button>node("reloadSettingsButton").isDisabled());
             assertTrue(hosted().<Button>node("saveSettingsButton").isDisabled());
+            assertEquals("Standard and UUNP Settings are saved together.",
+                    hosted().<Labeled>node("settingsNoticeText").getText());
+        });
+    }
+
+    /** Dismissing a failure notice after a failed Save clears the pane notice without emitting spurious Activity. */
+    @Test
+    void dismissingNoticeAfterFailedSaveEmitsNoSpuriousActivityFailure() throws Exception {
+        assertTrue(fixture().startup().isSuccessful());
+        ManualExecutor worker = new ManualExecutor();
+        ManualExecutor publication = new ManualExecutor();
+        JobCoordinator jobs = manualJobs(worker, publication);
+
+        FxTestToolkit.runOnFxThread(() -> {
+            host(jobs);
+            publication.runNext();
+            editWaistMultiplier("2");
+            hosted().<Button>node("saveSettingsButton").fire();
+            assertTrue(jobs.frame().active());
+        });
+
+        Files.deleteIfExists(temporaryDirectory.resolve("settings.json"));
+        Files.deleteIfExists(temporaryDirectory.resolve("settings_UUNP.json"));
+        Files.deleteIfExists(temporaryDirectory.resolve(".bs2bg-settings.lock"));
+        Files.delete(temporaryDirectory);
+        worker.runNextAsync().join();
+
+        FxTestToolkit.runOnFxThread(() -> {
+            publication.runNext();
+            publication.runNext();
+            publication.runNext();
+            assertEquals(JobCoordinator.Lifecycle.FAILED, jobs.frame().attempt().orElseThrow().lifecycle());
+            assertFalse(feature.frame().notices().isEmpty());
+            int beforeDismiss = shell.requests().size();
+
+            SettingsFeature.Update dismissed = hosted().module().dispatch(new SettingsFeature.DismissNotice());
+
+            assertTrue(dismissed.accepted());
+            assertEquals(SettingsFeature.OutcomeKind.NONE, dismissed.frame().outcome());
+            assertTrue(shell.feedbackFrame().activities().isEmpty());
+            assertEquals(List.of("generationSettingsChanged()"),
+                    shell.requests().subList(beforeDismiss, shell.requests().size()));
+            assertEquals("Unsaved Settings changes.", hosted().<Labeled>node("settingsNoticeText").getText());
+            hosted().module().close();
         });
     }
 

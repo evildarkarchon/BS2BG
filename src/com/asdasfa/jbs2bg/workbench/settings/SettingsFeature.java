@@ -487,6 +487,7 @@ public final class SettingsFeature
     /** Dismisses pane-local Settings evidence without changing the durable pair or draft. */
     private Update dismissNotice() {
         notices = List.of();
+        outcome = OutcomeKind.NONE;
         publish();
         return accepted();
     }

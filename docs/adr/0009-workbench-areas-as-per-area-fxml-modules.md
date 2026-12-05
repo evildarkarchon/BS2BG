@@ -1,9 +1,18 @@
 ---
 status: accepted
 date: 2026-10-14
+superseded-by: ADR-0010 only for keeping window-close and shutdown coordination in the shell and for SettingsShellPort; per-Area FXML modules and contract isolation remain accepted
 ---
 
 # Workbench Areas as per-Area FXML modules under a shell
+
+> Window-close and shutdown coordination and `SettingsShellPort` have been superseded by
+> [ADR-0010](0010-workbench-close-coordinator-and-settings-job-runner-seam.md): close and shutdown logic moved behind
+> `WorkbenchCloseCoordinator` and its `Host` port, `SettingsJobRunner` became a shared multi-observer module
+> underneath `SettingsArea` and `WorkbenchCloseCoordinator`, and `SettingsShellPort` and `ShellPort.settingsPublished`
+> were deleted. Every other decision below — per-Area FXML modules with `AreaPanes` and `AreaLoader`, single-writer
+> controls, `WorkbenchContext` fan-out, and `WorkbenchContractDependencyTest` keeping contract types free of Area
+> packages — remains accepted.
 
 `WorkbenchController` grew into one controller over one FXML: about 4,300 lines and 205 `@FXML` fields covering the
 chrome, all four Areas and the Output drawer. No Area could be loaded or tested without the whole Workbench, and

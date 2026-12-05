@@ -229,6 +229,7 @@ $requiredSuites = @(
     'com.asdasfa.jbs2bg.presentation.OutputRoutePolicyTest',
     'com.asdasfa.jbs2bg.workbench.jobs.JobCoordinatorTest',
     'com.asdasfa.jbs2bg.workbench.WorkbenchProjectFlowTest',
+    'com.asdasfa.jbs2bg.workbench.WorkbenchCloseCoordinatorTest',
     'com.asdasfa.jbs2bg.workbench.WorkbenchControllerTest',
     'com.asdasfa.jbs2bg.workbench.WorkbenchFocusTest',
     'com.asdasfa.jbs2bg.workbench.WorkbenchFocusPolicyTest',
@@ -360,7 +361,7 @@ $evidence = [ordered]@{
         } else { $null })
         structuralGate          = 'ProductionSourceGateTest (sources, resources, pom) and Java25ToolchainGuardTest (every emitted class file)'
         fxmlHarness             = 'FxmlGraphLoadingTest (Workbench root graph and the Area graphs it loads, on the pinned toolkit)'
-        workbenchLifecycle      = 'JobCoordinatorTest + WorkbenchProjectFlowTest + WorkbenchControllerTest + TemplatesFeatureTest + MorphsFeatureTest + SettingsFeatureTest + OutputFeatureTest (central admission, imports, Templates and Morphs authoring, Settings persistence, captured generation, progress, cancellation, retry, stale refusal, shutdown, and JavaFX adapter)'
+        workbenchLifecycle      = 'JobCoordinatorTest + WorkbenchProjectFlowTest + WorkbenchCloseCoordinatorTest + WorkbenchControllerTest + TemplatesFeatureTest + MorphsFeatureTest + SettingsFeatureTest + OutputFeatureTest (central admission, imports, Templates and Morphs authoring, Settings persistence, captured generation, progress, cancellation, retry, stale refusal, shutdown, close coordination, and JavaFX adapter)'
     }
     targetRelease           = [ordered]@{
         pinned      = $lock.targetRelease

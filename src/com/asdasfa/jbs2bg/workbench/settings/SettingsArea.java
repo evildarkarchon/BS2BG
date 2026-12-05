@@ -7,6 +7,7 @@ import java.util.Optional;
 import com.asdasfa.jbs2bg.workbench.AreaLoader;
 import com.asdasfa.jbs2bg.workbench.AreaPanes;
 import com.asdasfa.jbs2bg.workbench.DispatchPipeline;
+import com.asdasfa.jbs2bg.workbench.ShellPort;
 import com.asdasfa.jbs2bg.workbench.UiaListHelper;
 import com.asdasfa.jbs2bg.workbench.WorkbenchArea;
 import com.asdasfa.jbs2bg.workbench.WorkbenchContext;
@@ -26,16 +27,17 @@ import javafx.scene.control.TextField;
 
 /**
  * The Settings Area: the Settings profile and entry list, the entry editor, and the Settings pair inspector. It
- * translates its controls into {@link SettingsFeature} intents through the shared {@link DispatchPipeline}, renders
- * only committed immutable frames, and words its own feedback. Worker effects and every cross-Area consequence go
- * through the {@link SettingsShellPort}; the shell keeps the Settings job runner and the dirty-Settings close lifecycle.
+ * translates its controls into {@link SettingsFeature} intents through the shared {@link DispatchPipeline}, submits
+ * worker effects directly to {@link SettingsJobRunner}, observes settled frames on that runner, and words its own
+ * feedback through the plain {@link ShellPort}.
  * <p>
  * Loaded from {@code settings-area.fxml} by {@link #load}; every method runs on the JavaFX Application Thread.
  */
-public final class SettingsArea implements WorkbenchArea {
+public final class SettingsArea implements WorkbenchArea, AutoCloseable {
     private final SettingsFeature feature;
+    private final SettingsJobRunner settingsJobs;
     private final DispatchPipeline pipeline;
-    private final SettingsShellPort shell;
+    private final ShellPort shell;
     @FXML
     private AreaPanes panes;
     @FXML
@@ -72,18 +74,22 @@ public final class SettingsArea implements WorkbenchArea {
     private Button reloadSettingsButton;
     // The latest context the shell rendered; this Area's own update renders read cross-Area inputs only from here.
     private WorkbenchContext context;
+    private SettingsJobRunner.Subscription jobSubscription;
     private boolean renderingSettings;
 
     /**
      * Creates the controller FXMLLoader injects; use {@link #load} rather than calling this directly.
      *
-     * @param feature  the Settings feature, built by the shell's composition root
-     * @param pipeline the shared dispatch pipeline that gates mutations and runs the dialog round-trip
-     * @param shell    the shell port for worker effects, feedback and cross-Area refreshes
+     * @param feature      the Settings feature, built by the shell's composition root
+     * @param settingsJobs the shared Settings job runner for submitting and observing worker effects
+     * @param pipeline     the shared dispatch pipeline that gates mutations and runs the dialog round-trip
+     * @param shell        the shell port for feedback and generation-settings refresh
      * @throws NullPointerException when an argument is null
      */
-    public SettingsArea(SettingsFeature feature, DispatchPipeline pipeline, SettingsShellPort shell) {
+    public SettingsArea(SettingsFeature feature, SettingsJobRunner settingsJobs,
+                        DispatchPipeline pipeline, ShellPort shell) {
         this.feature = Objects.requireNonNull(feature, "feature");
+        this.settingsJobs = Objects.requireNonNull(settingsJobs, "settingsJobs");
         this.pipeline = Objects.requireNonNull(pipeline, "pipeline");
         this.shell = Objects.requireNonNull(shell, "shell");
     }
@@ -92,15 +98,16 @@ public final class SettingsArea implements WorkbenchArea {
      * Loads {@code settings-area.fxml} with a controller constructor-injected with these collaborators. The Area
      * renders nothing until the shell's first {@link #render(WorkbenchContext)}.
      *
-     * @param feature  the Settings feature
-     * @param pipeline the shared dispatch pipeline
-     * @param shell    the shell port
+     * @param feature      the Settings feature
+     * @param settingsJobs the shared Settings job runner
+     * @param pipeline     the shared dispatch pipeline
+     * @param shell        the shell port
      * @return the loaded Area and its FXML namespace
      */
-    public static AreaLoader.Loaded<SettingsArea> load(SettingsFeature feature, DispatchPipeline pipeline,
-                                                       SettingsShellPort shell) {
+    public static AreaLoader.Loaded<SettingsArea> load(SettingsFeature feature, SettingsJobRunner settingsJobs,
+                                                       DispatchPipeline pipeline, ShellPort shell) {
         return AreaLoader.load(SettingsArea.class, "settings-area.fxml",
-                () -> new SettingsArea(feature, pipeline, shell));
+                () -> new SettingsArea(feature, settingsJobs, pipeline, shell));
     }
 
     /**
@@ -132,6 +139,7 @@ public final class SettingsArea implements WorkbenchArea {
                 new SettingsFeature.ChangeOmitRedundantSliders(omitRedundantSlidersCheck.isSelected())));
         saveSettingsButton.setOnAction(event -> dispatch(new SettingsFeature.Save()));
         reloadSettingsButton.setOnAction(event -> dispatch(new SettingsFeature.Reload()));
+        jobSubscription = settingsJobs.observe(settlement -> render(settlement.update().frame()));
     }
 
     /** @return the holder FXMLLoader built from this Area's FXML root */
@@ -198,8 +206,8 @@ public final class SettingsArea implements WorkbenchArea {
     }
 
     /**
-     * Commits one Settings intent through the gated pipeline and admits any captured persistence effect to the shell's
-     * job runner. The shell's close lifecycle also dispatches its close-time Save through here.
+     * Commits one Settings intent through the gated pipeline and admits any captured persistence effect to the shared
+     * job runner.
      *
      * @param intent requested Settings task
      * @return settled feature update, or a rejected update when the job gate refused the intent or coordinator
@@ -214,25 +222,13 @@ public final class SettingsArea implements WorkbenchArea {
                 .orElseGet(() -> new SettingsFeature.Update(false, feature.frame()));
     }
 
-    /**
-     * Renders one settled Settings job on the publication lane, asks the shell to refresh Settings-dependent Areas
-     * after a publication, and admits any follow-up effect (a dirty Reload answered Save chains into the original
-     * Reload). The shell calls this from its runner listener before it continues any close waiting on the job.
-     *
-     * @param effect the worker effect that settled
-     * @param update the feature update after completion or cancellation
-     */
-    public void completeJob(SettingsFeature.Effect effect, SettingsFeature.Update update) {
-        render(update.frame());
-        boolean published = update.accepted() && (update.frame().outcome() == SettingsFeature.OutcomeKind.SAVED
-                || update.frame().outcome() == SettingsFeature.OutcomeKind.RELOADED
-                || update.frame().outcome() == SettingsFeature.OutcomeKind.RECOVERED);
-        boolean preferencePublished = effect instanceof SettingsFeature.PreferenceEffect
-                && update.accepted() && update.frame().outcome() == SettingsFeature.OutcomeKind.CHANGED;
-        if (published || preferencePublished)
-            shell.settingsPublished(published);
-        // Rejected admission already cancels the feature effect; shutdown races are an ordinary abandoned continuation.
-        update.effect().ifPresent(this::submit);
+    /** Detaches the Settings job-runner observer idempotently when the Workbench window hides. */
+    @Override
+    public void close() {
+        if (jobSubscription != null) {
+            jobSubscription.close();
+            jobSubscription = null;
+        }
     }
 
     /** Publishes startup recovery and failure evidence once into durable Activity. */
@@ -249,7 +245,7 @@ public final class SettingsArea implements WorkbenchArea {
 
     /**
      * Realizes one Settings effect: a dirty-Reload confirmation goes back to the pipeline's dialog round-trip, and a
-     * worker effect is admitted through the shell, which attaches any pending close continuation first.
+     * worker effect is admitted directly to the shared Settings job runner.
      *
      * @param effect effect requested by the latest Settings update
      * @return the confirmation for the pipeline, or a handled realization that is rejected when admission failed
@@ -259,23 +255,11 @@ public final class SettingsArea implements WorkbenchArea {
             return DispatchPipeline.Realization.confirm(
                     WorkbenchFeedback.DialogSpec.unsavedClose(confirmation.title(), confirmation.message()),
                     action -> feature.respondReload(confirmation.token(), reloadDecision(action)));
-        if (!submit(effect))
-            return DispatchPipeline.Realization.settledBy(new SettingsFeature.Update(false, feature.frame()));
-        return DispatchPipeline.Realization.done();
-    }
-
-    /**
-     * Admits one Settings worker effect through the shell's runner. A refused admission has already cancelled the
-     * feature's pending effect, so the Settings draft is re-rendered free for the next intent.
-     *
-     * @param effect captured Save, Reload, or generation-preference effect
-     * @return whether the coordinator admitted the job
-     */
-    private boolean submit(SettingsFeature.Effect effect) {
-        boolean admitted = shell.submitSettingsEffect(effect);
-        if (!admitted)
+        if (!settingsJobs.submit(effect)) {
             render(feature.frame());
-        return admitted;
+            return DispatchPipeline.Realization.settledBy(new SettingsFeature.Update(false, feature.frame()));
+        }
+        return DispatchPipeline.Realization.done();
     }
 
     /** Maps the dirty-Reload dialog answer to the feature's explicit Save, Discard or Cancel decision. */
@@ -302,59 +286,23 @@ public final class SettingsArea implements WorkbenchArea {
             shell.generationSettingsChanged();
     }
 
-    /** Projects Settings outcomes through inline validation, status-only drafts, and durable bulk Activity. */
+    /** Projects synchronous draft Settings outcomes as status-only feedback; worker outcomes publish via jobs. */
     private void publishOutcome(SettingsFeature.Update update) {
         SettingsFeature.OutcomeKind kind = update.frame().outcome();
         if (kind == SettingsFeature.OutcomeKind.NONE || kind == SettingsFeature.OutcomeKind.REJECTED)
             return;
-        WorkbenchFeedback.Notification notification = null;
-        boolean durable = false;
-        switch (kind) {
-            case CHANGED -> {
-                notification = new WorkbenchFeedback.Notification("Edit Settings",
-                        WorkbenchFeedback.Severity.INFORMATION, "Settings draft changed.",
-                        WorkbenchFeedback.Disposition.COMPLETED);
-                durable = false;
-            }
-            case UNCHANGED -> {
-                notification = new WorkbenchFeedback.Notification("Edit Settings",
-                        WorkbenchFeedback.Severity.INFORMATION, "Settings are unchanged.",
-                        WorkbenchFeedback.Disposition.COMPLETED);
-                durable = false;
-            }
-            case SAVED -> {
-                notification = new WorkbenchFeedback.Notification("Save Settings",
-                        WorkbenchFeedback.Severity.SUCCESS, "Settings saved.",
-                        WorkbenchFeedback.Disposition.COMPLETED);
-                durable = true;
-            }
-            case RELOADED -> {
-                notification = new WorkbenchFeedback.Notification("Reload Settings",
-                        WorkbenchFeedback.Severity.SUCCESS, "Settings reloaded.",
-                        WorkbenchFeedback.Disposition.COMPLETED);
-                durable = true;
-            }
-            case RECOVERED -> {
-                notification = new WorkbenchFeedback.Notification("Reload Settings",
-                        WorkbenchFeedback.Severity.WARNING, "Settings recovered and reloaded.",
-                        WorkbenchFeedback.Disposition.COMPLETED_WITH_ISSUES);
-                durable = true;
-            }
-            case FAILED -> {
-                notification = new WorkbenchFeedback.Notification("Settings",
-                        WorkbenchFeedback.Severity.FAILURE, settingsNoticeSummary(update.frame()),
-                        WorkbenchFeedback.Disposition.FAILED);
-                durable = true;
-            }
+        WorkbenchFeedback.Notification notification = switch (kind) {
+            case CHANGED -> new WorkbenchFeedback.Notification("Edit Settings",
+                    WorkbenchFeedback.Severity.INFORMATION, "Settings draft changed.",
+                    WorkbenchFeedback.Disposition.COMPLETED);
+            case UNCHANGED -> new WorkbenchFeedback.Notification("Edit Settings",
+                    WorkbenchFeedback.Severity.INFORMATION, "Settings are unchanged.",
+                    WorkbenchFeedback.Disposition.COMPLETED);
+            case SAVED, RELOADED, RECOVERED, FAILED -> throw new IllegalStateException(
+                    "Worker Settings outcome must publish through JobCoordinator: " + kind);
             case NONE, REJECTED -> throw new AssertionError("Non-reportable Settings outcomes returned early");
-        }
-        if (notification == null)
-            throw new IllegalStateException("Settings outcome did not produce feedback");
-        WorkbenchFeedback.Notification published = notification;
-        if (durable)
-            shell.publishFeedback(feedback -> feedback.publishActivity(published));
-        else
-            shell.publishFeedback(feedback -> feedback.publishStatus(published));
+        };
+        shell.publishFeedback(feedback -> feedback.publishStatus(notification));
     }
 
     /** Formats complete Settings diagnostic codes and paths without losing structured feature state. */

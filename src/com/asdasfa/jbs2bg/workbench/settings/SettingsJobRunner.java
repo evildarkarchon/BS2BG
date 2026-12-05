@@ -2,7 +2,9 @@ package com.asdasfa.jbs2bg.workbench.settings;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -13,17 +15,19 @@ import com.asdasfa.jbs2bg.workbench.jobs.JobCoordinator;
 /**
  * Owns Settings persistence on the central job path: it admits Save, Reload, and generation-preference effects to the
  * shared coordinator, runs their blocking I/O on the worker against one explicit Settings store, recaptures the
- * current draft when the user retries a failed attempt, and settles the feature on the serialized publication lane.
- * It is JavaFX-free; the Workbench shell renders and continues through a {@link Listener}.
+ * current draft when the user retries a failed attempt, settles the feature on the serialized publication lane,
+ * notifies registered {@link Observer observers} in registration order, and chains any follow-up effect internally.
+ * It is JavaFX-free.
  */
 public final class SettingsJobRunner {
-    /** Coordinator operation name of a Settings Save, which the shell's close lifecycle recognizes. */
-    public static final String SAVE_OPERATION = "Save Settings";
+    /** Coordinator operation name of a Settings Save. */
+    static final String SAVE_OPERATION = "Save Settings";
 
     private final SettingsFeature feature;
     private final Settings settings;
     private final JobCoordinator jobs;
-    private final Listener listener;
+    private final Map<Long, Observer> observers = new LinkedHashMap<>();
+    private long nextObserverId = 1;
 
     /**
      * Creates one window-scoped runner over the shared job coordinator.
@@ -31,13 +35,24 @@ public final class SettingsJobRunner {
      * @param feature  Settings draft state that captured the effects and is settled by their completions
      * @param settings the one Settings store that Save persists to and Reload reloads
      * @param jobs     application-wide job coordinator
-     * @param listener receives settled completions and retry recaptures on the publication lane
      */
-    public SettingsJobRunner(SettingsFeature feature, Settings settings, JobCoordinator jobs, Listener listener) {
+    public SettingsJobRunner(SettingsFeature feature, Settings settings, JobCoordinator jobs) {
         this.feature = Objects.requireNonNull(feature, "feature");
         this.settings = Objects.requireNonNull(settings, "settings");
         this.jobs = Objects.requireNonNull(jobs, "jobs");
-        this.listener = Objects.requireNonNull(listener, "listener");
+    }
+
+    /**
+     * Registers an independent observer invoked in registration order on the publication lane.
+     *
+     * @param observer receives settled completions and retry recaptures
+     * @return an idempotent subscription that detaches this observer
+     */
+    public Subscription observe(Observer observer) {
+        Observer required = Objects.requireNonNull(observer, "observer");
+        long id = nextObserverId++;
+        observers.put(id, required);
+        return () -> observers.remove(id, required);
     }
 
     /**
@@ -74,8 +89,36 @@ public final class SettingsJobRunner {
                 Optional.empty());
         return new JobCoordinator.Submission<>(operation,
                 context -> run(settings, effect, context),
-                (attempt, result) -> listener.completed(effect, applyCompletion(feature, effect, result)),
+                (attempt, result) -> complete(attempt, effect, result),
                 Optional.of(retryFactory(effect)));
+    }
+
+    /**
+     * Settles the feature on the publication lane, notifies registered observers in registration order, and only then
+     * submits any follow-up effect (such as the original Reload after a dirty Reload answered Save).
+     */
+    private void complete(JobCoordinator.AttemptId attemptId, SettingsFeature.Effect effect,
+                          JobCoordinator.Result<SettingsFeature.Completion> result) {
+        SettingsFeature.Update update = applyCompletion(feature, effect, result);
+        notifyCompleted(new Settlement(attemptId, result.lifecycle(), effect, update));
+        // Rejected admission already cancels the feature effect; shutdown races are an ordinary abandoned continuation.
+        update.effect().ifPresent(this::submit);
+    }
+
+    /** Delivers one terminal settlement to every still-attached observer in registration order. */
+    private void notifyCompleted(Settlement settlement) {
+        for (Map.Entry<Long, Observer> entry : List.copyOf(observers.entrySet())) {
+            if (observers.get(entry.getKey()) == entry.getValue())
+                entry.getValue().completed(settlement);
+        }
+    }
+
+    /** Reports one recaptured retry effect to every still-attached observer in registration order. */
+    private void notifyRecaptured(SettingsFeature.Effect previous, SettingsFeature.Effect replacement) {
+        for (Map.Entry<Long, Observer> entry : List.copyOf(observers.entrySet())) {
+            if (observers.get(entry.getKey()) == entry.getValue())
+                entry.getValue().recaptured(previous, replacement);
+        }
     }
 
     /** Builds dynamic retry availability and recapture around the current Settings draft. */
@@ -105,7 +148,7 @@ public final class SettingsJobRunner {
         SettingsFeature.Update recaptured = feature.retry(previous);
         SettingsFeature.Effect replacement = recaptured.effect().orElseThrow(
                 () -> new IllegalStateException("Settings retry could not recapture its persistence inputs"));
-        listener.recaptured(previous, replacement);
+        notifyRecaptured(previous, replacement);
         return submission(replacement);
     }
 
@@ -238,28 +281,59 @@ public final class SettingsJobRunner {
     }
 
     /**
+     * Immutable terminal settlement delivered on the publication lane after {@link SettingsFeature} settles and before
+     * any follow-up Reload effect is submitted.
+     *
+     * @param attemptId coordinator identity of the settled attempt
+     * @param lifecycle terminal coordinator lifecycle
+     * @param effect    the worker effect that settled
+     * @param update    the feature update after completion, or after cancellation when the job was cancelled
+     */
+    public record Settlement(JobCoordinator.AttemptId attemptId, JobCoordinator.Lifecycle lifecycle,
+                             SettingsFeature.Effect effect, SettingsFeature.Update update) {
+        /** Rejects null fields and non-terminal coordinator lifecycles. */
+        public Settlement {
+            Objects.requireNonNull(attemptId, "attemptId");
+            Objects.requireNonNull(lifecycle, "lifecycle");
+            if (!lifecycle.terminal())
+                throw new IllegalArgumentException("settlement lifecycle must be terminal");
+            Objects.requireNonNull(effect, "effect");
+            Objects.requireNonNull(update, "update");
+        }
+    }
+
+    /**
+     * Observer handle whose {@link #close()} detaches the observer idempotently without throwing checked exceptions.
+     */
+    @FunctionalInterface
+    public interface Subscription extends AutoCloseable {
+        /** Detaches the observer idempotently. */
+        @Override
+        void close();
+    }
+
+    /**
      * Receives Settings job outcomes on the coordinator's serialized publication lane.
      */
     @FunctionalInterface
-    public interface Listener {
+    public interface Observer {
         /**
-         * Delivers one settled worker result. The update may carry a follow-up effect (the original Reload after a
-         * dirty Reload answered Save); the listener realizes it, normally by {@link SettingsJobRunner#submit submitting} it back.
+         * Delivers one settled worker result after {@link SettingsFeature} has settled and before any follow-up effect
+         * (such as a chained Reload) is submitted.
          *
-         * @param effect the worker effect that settled
-         * @param update the feature update after completion, or after cancellation when the job was cancelled
+         * @param settlement immutable terminal attempt and feature update evidence
          */
-        void completed(SettingsFeature.Effect effect, SettingsFeature.Update update);
+        void completed(Settlement settlement);
 
         /**
          * Reports that an explicit retry recaptured the current inputs of a failed effect under a fresh token, just
-         * before the replacement is admitted. The shell uses it to move a pending close onto the new token.
+         * before the replacement is admitted.
          *
          * @param previous    the failed effect being retried
          * @param replacement the recaptured effect that will run instead
          */
         default void recaptured(SettingsFeature.Effect previous, SettingsFeature.Effect replacement) {
-            // Listeners without token-keyed continuations have nothing to transfer.
+            // Observers without token-keyed continuations have nothing to transfer.
         }
     }
 }
