@@ -582,8 +582,7 @@ public final class WorkbenchController {
         /** Re-renders Output against its refreshed generation settings. */
         @Override
         public void generationSettingsChanged() {
-            outputFeature.refreshGenerationSettings();
-            outputDrawer.render(context);
+            refreshOutputGenerationSettings();
         }
 
         /** Reveals Output through navigation; the automatic reveal carries no focus effect. */
@@ -675,8 +674,7 @@ public final class WorkbenchController {
             if (pair) {
                 refreshPublishedSettings();
             } else {
-                outputFeature.refreshGenerationSettings();
-                outputDrawer.render(context);
+                refreshOutputGenerationSettings();
             }
         }
 
@@ -693,14 +691,29 @@ public final class WorkbenchController {
         }
     }
 
-    /** Reprojects every Settings-dependent JavaFX surface after WorkbenchCloseCoordinator refreshed Project flow. */
+    /**
+     * Refreshes Output against live generation settings and renders the drawer against the current context.
+     * Rebuilding {@link #context} first ensures async preference completions (which run before
+     * {@link #renderJobFrame}) paint against the newly settled job-activity state rather than the stale active-job
+     * context.
+     */
+    private void refreshOutputGenerationSettings() {
+        context = buildContext();
+        outputFeature.refreshGenerationSettings();
+        outputDrawer.render(context);
+    }
+
+    /**
+     * Reprojects every Settings-dependent JavaFX surface after WorkbenchCloseCoordinator refreshed Project flow.
+     * Output invalidates before {@link #render(WorkbenchProjectFlow.Frame)} fans out to {@link #renderAreas()} so
+     * OutputDrawer never paints stale pre-invalidation Output before invalidation runs.
+     */
     private void refreshPublishedSettings() {
+        outputFeature.refreshGenerationSettings();
         // Settings-driven derived choices are not a second user Project command and must not create generic Activity.
         render(projectFlow.frame());
         templatesFeature.refreshSettings();
         templatesArea.render(context);
-        outputFeature.refreshGenerationSettings();
-        outputDrawer.render(context);
     }
 
     /**

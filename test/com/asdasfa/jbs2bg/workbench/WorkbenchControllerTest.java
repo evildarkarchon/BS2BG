@@ -6,6 +6,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
 import java.util.List;
@@ -3077,6 +3078,146 @@ class WorkbenchControllerTest {
                 ((Button) LoadedWorkbench.node(loader, "backToMorphsButton")).fire();
                 assertEquals("Morphs", ((Label) loader.getNamespace().get("areaTitle")).getText());
                 assertSame(addNpcsLauncher, scene.getFocusOwner());
+            } finally {
+                stage.close();
+            }
+        });
+    }
+
+    /**
+     * Async preference and Settings Save completions invalidate previously generated Output once against the fresh
+     * idle context: preference completion never paints against stale {@code anyJobActive=true}, and Settings Save
+     * never flashes stale pre-invalidation Output as exportable before invalidation runs.
+     */
+    @Test
+    void asyncSettingsAndPreferenceRefreshesInvalidateOutputOnceAgainstFreshContext() throws Exception {
+        assertTrue(fixture().startup().isSuccessful());
+        ManualExecutor worker = new ManualExecutor();
+        JobCoordinator jobs = new JobCoordinator(worker, Runnable::run,
+                Clock.fixed(Instant.parse("2026-09-01T20:00:00Z"), ZoneOffset.UTC),
+                (delay, action) -> () -> {
+                    // Deterministic manual stepping settles each Settings job before prolonged cancellation applies.
+                }, failure -> {
+            throw new AssertionError("Unexpected coordinator callback failure", failure);
+        });
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture().newSession(), jobs);
+        flow.apply(SliderPresetEdits.create("Settings Refresh"));
+
+        FxTestToolkit.runOnFxThread(() -> {
+            FXMLLoader loader = new FXMLLoader(Main.class.getResource("workbench.fxml"));
+            Parent root = loader.load();
+            WorkbenchController controller = loader.getController();
+            Stage stage = new Stage();
+            stage.setScene(new Scene(root, 1300, 720));
+            try {
+                controller.attach(flow, stage, new RecordingPlatform(), fixture().environment());
+                Button generate = (Button) LoadedWorkbench.node(loader, "generateOutputButton");
+                Button copy = (Button) LoadedWorkbench.node(loader, "copyOutputButton");
+                Button exportAll = (Button) LoadedWorkbench.node(loader, "exportOutputButton");
+                TextArea templates = (TextArea) LoadedWorkbench.node(loader, "templatesOutputText");
+                TabPane outputTabs = (TabPane) LoadedWorkbench.node(loader, "outputTabs");
+                CheckBox omitRedundant = (CheckBox) LoadedWorkbench.node(loader, "omitRedundantSlidersCheck");
+
+                generate.fire();
+                worker.runNext();
+                assertTrue(templates.getText().startsWith("Settings Refresh="));
+                assertFalse(generate.isDisabled());
+                assertFalse(copy.isDisabled());
+                assertFalse(exportAll.isDisabled());
+
+                // 1. Async generation-preference toggle invalidates against fresh anyJobActive=false without a stale
+                // paint or a second paint when renderJobFrame clears pipeline.mutationsBlocked().
+                omitRedundant.fire();
+                assertTrue(jobs.frame().active());
+                assertTrue(generate.isDisabled());
+                assertTrue(exportAll.isDisabled());
+
+                List<String> preferenceInvalidations = new ArrayList<>();
+                List<Boolean> exportDisabledDuringPreference = new ArrayList<>();
+                List<Boolean> generateDisabledDuringPreference = new ArrayList<>();
+                AtomicBoolean watchingPreference = new AtomicBoolean(true);
+                outputTabs.accessibleHelpProperty().addListener((obs, oldHelp, newHelp) -> {
+                    if (watchingPreference.get())
+                        preferenceInvalidations.add(newHelp + "|genDisabled=" + generate.isDisabled()
+                                + "|copyDisabled=" + copy.isDisabled()
+                                + "|exportDisabled=" + exportAll.isDisabled());
+                });
+                exportAll.disableProperty().addListener((obs, oldDisabled, newDisabled) -> {
+                    if (watchingPreference.get())
+                        exportDisabledDuringPreference.add(newDisabled);
+                });
+                generate.disableProperty().addListener((obs, oldDisabled, newDisabled) -> {
+                    if (watchingPreference.get())
+                        generateDisabledDuringPreference.add(newDisabled);
+                });
+
+                worker.runNext();
+                watchingPreference.set(false);
+
+                assertEquals(List.of("Project changed—Generate again.|genDisabled=false|copyDisabled=true|exportDisabled=true"),
+                        preferenceInvalidations);
+                assertTrue(exportDisabledDuringPreference.isEmpty());
+                assertEquals(List.of(false), generateDisabledDuringPreference);
+                assertEquals("Project changed—Generate again.", templates.getText());
+
+                // 2. Async Settings pair Save (changing only a multiplier so Project contentVersion stays unchanged)
+                // invalidates Output before render(projectFlow.frame()) fans out, so exportOutputButton never flashes
+                // enabled over stale generated text.
+                generate.fire();
+                worker.runNext();
+                assertTrue(templates.getText().startsWith("Settings Refresh="));
+                assertFalse(exportAll.isDisabled());
+
+                @SuppressWarnings("unchecked")
+                ComboBox<SettingsFeature.Profile> profiles =
+                        (ComboBox<SettingsFeature.Profile>) LoadedWorkbench.node(loader, "settingsProfileChoice");
+                @SuppressWarnings("unchecked")
+                ListView<SettingsFeature.EntryFrame> entries =
+                        (ListView<SettingsFeature.EntryFrame>) LoadedWorkbench.node(loader, "settingsEntryList");
+                TextField multiplier = (TextField) LoadedWorkbench.node(loader, "settingsMultiplierInput");
+                Button apply = (Button) LoadedWorkbench.node(loader, "applySettingsEntryButton");
+                Button saveSettings = (Button) LoadedWorkbench.node(loader, "saveSettingsButton");
+
+                profiles.setValue(SettingsFeature.Profile.STANDARD);
+                profiles.fireEvent(new ActionEvent());
+                entries.getSelectionModel().select(entries.getItems().stream()
+                        .filter(entry -> entry.name().equals("Waist")).findFirst().orElseThrow());
+                multiplier.setText("2");
+                apply.fire();
+                var contentVersionBeforeSave = flow.frame().snapshot().getContentVersion();
+                saveSettings.fire();
+                assertTrue(jobs.frame().active());
+                assertTrue(generate.isDisabled());
+                assertTrue(exportAll.isDisabled());
+
+                List<String> saveInvalidations = new ArrayList<>();
+                List<Boolean> exportDisabledDuringSave = new ArrayList<>();
+                List<Boolean> generateDisabledDuringSave = new ArrayList<>();
+                AtomicBoolean watchingSave = new AtomicBoolean(true);
+                outputTabs.accessibleHelpProperty().addListener((obs, oldHelp, newHelp) -> {
+                    if (watchingSave.get())
+                        saveInvalidations.add(newHelp + "|genDisabled=" + generate.isDisabled()
+                                + "|copyDisabled=" + copy.isDisabled()
+                                + "|exportDisabled=" + exportAll.isDisabled());
+                });
+                exportAll.disableProperty().addListener((obs, oldDisabled, newDisabled) -> {
+                    if (watchingSave.get())
+                        exportDisabledDuringSave.add(newDisabled);
+                });
+                generate.disableProperty().addListener((obs, oldDisabled, newDisabled) -> {
+                    if (watchingSave.get())
+                        generateDisabledDuringSave.add(newDisabled);
+                });
+
+                worker.runNext();
+                watchingSave.set(false);
+
+                assertEquals(contentVersionBeforeSave, flow.frame().snapshot().getContentVersion());
+                assertEquals(List.of("Project changed—Generate again.|genDisabled=false|copyDisabled=true|exportDisabled=true"),
+                        saveInvalidations);
+                assertTrue(exportDisabledDuringSave.isEmpty());
+                assertEquals(List.of(false), generateDisabledDuringSave);
+                assertEquals("Project changed—Generate again.", templates.getText());
             } finally {
                 stage.close();
             }

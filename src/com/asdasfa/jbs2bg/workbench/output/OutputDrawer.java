@@ -108,6 +108,7 @@ public final class OutputDrawer {
         this.platform = Objects.requireNonNull(platform, "platform");
         this.shell = Objects.requireNonNull(shell, "shell");
         this.owner = Objects.requireNonNull(owner, "owner");
+        // Seed from the feature so mounting over already-published output never triggers a spurious revealOutput().
         this.renderedPublishedGeneration = this.feature.frame().publishedGeneration();
     }
 
@@ -171,8 +172,9 @@ public final class OutputDrawer {
 
     /**
      * Keeps the shell's context and pulls the feature's current frame against it, painting only when the frame
-     * revision or context changed and revealing once whenever {@code publishedGeneration} advances. The shell calls
-     * this on every Project frame, job frame, and Settings refresh, as it does for the Areas.
+     * revision or the Output-relevant context inputs ({@code anyJobActive}, {@code settingsLiveAvailable}) changed and
+     * revealing once whenever {@code publishedGeneration} advances. The shell calls this on every Project frame, job
+     * frame, and Settings refresh, as it does for the Areas.
      *
      * @param context the context the shell just built
      */
@@ -265,12 +267,12 @@ public final class OutputDrawer {
     }
 
     /**
-     * Paints controls once per distinct {@code (revision, context)} pair (or on forced resync after a rejected
-     * dispatch), then reveals the drawer outside {@link #renderingOutput} whenever {@code publishedGeneration}
-     * advances.
+     * Paints controls once per distinct {@code (revision, anyJobActive, settingsLiveAvailable)} state (or on forced
+     * resync after a rejected dispatch), then reveals the drawer outside {@link #renderingOutput} whenever
+     * {@code publishedGeneration} advances.
      */
     private void renderIfNeeded(OutputFeature.Frame frame, boolean force) {
-        if (force || frame.revision() != renderedRevision || !Objects.equals(context, renderedContext)) {
+        if (force || frame.revision() != renderedRevision || !sameRenderedContext(context)) {
             paint(frame);
             renderedRevision = frame.revision();
             renderedContext = context;
@@ -279,6 +281,13 @@ public final class OutputDrawer {
             renderedPublishedGeneration = frame.publishedGeneration();
             shell.revealOutput();
         }
+    }
+
+    /** @return whether the last painted context matches every WorkbenchContext input OutputDrawer renders */
+    private boolean sameRenderedContext(WorkbenchContext current) {
+        return renderedContext != null
+                && renderedContext.anyJobActive() == current.anyJobActive()
+                && renderedContext.settingsLiveAvailable() == current.settingsLiveAvailable();
     }
 
     /**

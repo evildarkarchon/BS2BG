@@ -62,7 +62,7 @@ public final class OutputFeature {
      * Reconciles a coherent Project publication and invalidates only when semantic Project content changed.
      *
      * @param projectFrame latest authoritative Project frame
-     * @return accepted Output update with no navigation effect
+     * @return accepted Output update carrying no effect and leaving {@code publishedGeneration} unchanged
      */
     public Update acceptProjectFrame(WorkbenchProjectFlow.Frame projectFrame) {
         return acceptProjectFrame(projectFrame, false);
@@ -74,7 +74,7 @@ public final class OutputFeature {
      *
      * @param projectFrame latest authoritative Project frame
      * @param resetOutput  whether New/Open semantics require an unconditional empty Output state
-     * @return accepted Output update with no navigation effect
+     * @return accepted Output update carrying no effect and leaving {@code publishedGeneration} unchanged
      */
     public Update acceptProjectFrame(WorkbenchProjectFlow.Frame projectFrame, boolean resetOutput) {
         Objects.requireNonNull(projectFrame, "projectFrame");
