@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
@@ -49,23 +50,6 @@ class OutputFeatureTest {
     }
 
     /**
-     * No Output intent edits the Project or Settings: Generate and Export are admitted by the job coordinator itself,
-     * so the dispatch pipeline's mutation gate never pauses them.
-     */
-    @Test
-    void declaresNoIntentAsAProjectMutation() {
-        Settings settings = SettingsTestSupport.initializedStore(temporaryDirectory.resolve("settings"));
-        OutputFeature feature = new OutputFeature(new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot)),
-                () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
-
-        for (OutputFeature.Intent intent : List.of(new OutputFeature.Generate(),
-                new OutputFeature.SelectTab(OutputFeature.Tab.MORPHS), new OutputFeature.SelectBosArtifact("Alpha"),
-                new OutputFeature.Copy(), new OutputFeature.Export(), new OutputFeature.ExportSelected()))
-            assertFalse(feature.isMutation(intent), intent.toString());
-    }
-
-    /**
      * Generate captures one Project and Settings basis, then publishes all three output families only after the
      * central worker completes.
      */
@@ -86,8 +70,7 @@ class OutputFeatureTest {
         Settings.Snapshot capturedSettings = settings.snapshot();
         OutputFeature feature = new OutputFeature(projectFlow,
                 () -> new OutputFeature.GenerationSettings(capturedSettings, false));
-        List<OutputFeature.Update> publications = new java.util.ArrayList<>();
-        feature.observe(publications::add);
+        assertEquals(0L, feature.frame().publishedGeneration());
 
         OutputFeature.Update admitted = feature.dispatch(new OutputFeature.Generate());
 
@@ -95,11 +78,13 @@ class OutputFeatureTest {
         assertTrue(jobs.frame().active());
         assertEquals("Generate Output", jobs.frame().attempt().orElseThrow().operation().name());
         assertFalse(feature.frame().generatedOutput().isPresent());
+        assertEquals(0L, feature.frame().publishedGeneration());
 
         worker.runNext();
 
         OutputFeature.Frame completed = feature.frame();
         assertEquals(OutputFeature.Freshness.FRESH, completed.freshness());
+        assertEquals(1L, completed.publishedGeneration());
         assertEquals(projectFlow.frame().snapshot(), completed.basis().orElseThrow().projectSnapshot());
         assertEquals(capturedSettings, completed.basis().orElseThrow().settings());
         assertEquals("Captured=Waist@0.5:1.5",
@@ -109,6 +94,7 @@ class OutputFeatureTest {
                 .map(artifact -> artifact.getSliderPresetName()).toList());
         assertTrue(feature.dispatch(new OutputFeature.SelectTab(OutputFeature.Tab.BOS_JSON)).accepted());
         assertEquals(OutputFeature.Tab.BOS_JSON, feature.frame().selectedTab());
+        assertEquals(1L, feature.frame().publishedGeneration());
         assertEquals(List.of("Captured"), feature.frame().bosArtifactNames());
         assertEquals("Captured", feature.frame().selectedBosArtifact().orElseThrow());
         assertEquals(completed.generatedOutput().orElseThrow().getBosJsonArtifacts().getFirst().getText(),
@@ -120,8 +106,45 @@ class OutputFeatureTest {
         assertTrue(jobFrames.stream().flatMap(jobFrame -> jobFrame.attempt().stream())
                 .anyMatch(attempt -> attempt.progress().completedUnits().isPresent()
                         && attempt.progress().phase().equals("Generating Project output")));
-        assertTrue(publications.stream().flatMap(update -> update.effect().stream())
-                .anyMatch(effect -> effect.kind() == OutputFeature.EffectKind.REVEAL_DRAWER));
+    }
+
+    /** Frame rejects negative, non-strictly-bounded, or zero-on-FRESH published generations while retaining prior generations across EMPTY and INVALIDATED frames. */
+    @Test
+    void frameEnforcesPublishedGenerationInvariants() {
+        Settings settings = SettingsTestSupport.installStandardOutput(
+                temporaryDirectory.resolve("settings"), Map.of(), List.of());
+        ManualExecutor worker = new ManualExecutor();
+        JobCoordinator jobs = coordinator(worker);
+        WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
+                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+        OutputFeature feature = new OutputFeature(projectFlow,
+                () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
+        feature.dispatch(new OutputFeature.Generate());
+        worker.runNext();
+        OutputFeature.Frame fresh = feature.frame();
+
+        assertThrows(IllegalArgumentException.class, () -> new OutputFeature.Frame(
+                1L, -1L, Optional.empty(), Optional.empty(),
+                OutputFeature.Freshness.EMPTY, OutputFeature.Tab.TEMPLATES, Optional.empty()));
+        assertThrows(IllegalArgumentException.class, () -> new OutputFeature.Frame(
+                1L, 1L, Optional.empty(), Optional.empty(),
+                OutputFeature.Freshness.EMPTY, OutputFeature.Tab.TEMPLATES, Optional.empty()));
+        assertThrows(IllegalArgumentException.class, () -> new OutputFeature.Frame(
+                2L, 3L, Optional.empty(), Optional.empty(),
+                OutputFeature.Freshness.EMPTY, OutputFeature.Tab.TEMPLATES, Optional.empty()));
+        assertThrows(IllegalArgumentException.class, () -> new OutputFeature.Frame(
+                2L, 0L, fresh.generatedOutput(), fresh.basis(),
+                OutputFeature.Freshness.FRESH, OutputFeature.Tab.TEMPLATES, fresh.selectedBosArtifact()));
+
+        OutputFeature.Frame resetAfterPublish = new OutputFeature.Frame(
+                3L, 1L, Optional.empty(), Optional.empty(),
+                OutputFeature.Freshness.EMPTY, OutputFeature.Tab.TEMPLATES, Optional.empty());
+        assertEquals(1L, resetAfterPublish.publishedGeneration());
+
+        OutputFeature.Frame invalidatedAfterPublish = new OutputFeature.Frame(
+                3L, 1L, Optional.empty(), Optional.empty(),
+                OutputFeature.Freshness.INVALIDATED, OutputFeature.Tab.TEMPLATES, Optional.empty());
+        assertEquals(1L, invalidatedAfterPublish.publishedGeneration());
     }
 
     /**
@@ -162,6 +185,7 @@ class OutputFeatureTest {
         projectFlow.apply(SliderPresetEdits.create("Changed"));
         feature.acceptProjectFrame(projectFlow.frame());
         assertEquals(OutputFeature.Freshness.INVALIDATED, feature.frame().freshness());
+        assertEquals(1L, feature.frame().publishedGeneration());
         assertTrue(feature.frame().generatedOutput().isEmpty());
     }
 
@@ -180,13 +204,20 @@ class OutputFeatureTest {
         worker.runNext();
         feature.dispatch(new OutputFeature.SelectTab(OutputFeature.Tab.MORPHS));
         assertEquals(OutputFeature.Freshness.FRESH, feature.frame().freshness());
+        assertEquals(1L, feature.frame().publishedGeneration());
 
         WorkbenchProjectFlow.Update reset = projectFlow.request(WorkbenchProjectFlow.Intent.NEW);
         feature.acceptProjectFrame(reset.frame(), true);
 
         assertEquals(OutputFeature.Freshness.EMPTY, feature.frame().freshness());
+        assertEquals(1L, feature.frame().publishedGeneration());
         assertTrue(feature.frame().generatedOutput().isEmpty());
         assertEquals(OutputFeature.Tab.TEMPLATES, feature.frame().selectedTab());
+
+        assertTrue(feature.dispatch(new OutputFeature.Generate()).accepted());
+        worker.runNext();
+        assertEquals(OutputFeature.Freshness.FRESH, feature.frame().freshness());
+        assertEquals(2L, feature.frame().publishedGeneration());
     }
 
     /** A Project edit may continue during snapshot-derived Generate and prevents that stale completion publishing. */
@@ -201,8 +232,6 @@ class OutputFeatureTest {
         projectFlow.apply(SliderPresetEdits.create("Captured"));
         OutputFeature feature = new OutputFeature(projectFlow,
                 () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
-        List<OutputFeature.Update> publications = new java.util.ArrayList<>();
-        feature.observe(publications::add);
 
         assertTrue(feature.dispatch(new OutputFeature.Generate()).accepted());
         projectFlow.apply(SliderPresetEdits.create("Newer"));
@@ -210,7 +239,7 @@ class OutputFeatureTest {
         worker.runNext();
 
         assertTrue(feature.frame().generatedOutput().isEmpty());
-        assertTrue(publications.stream().noneMatch(update -> update.effect().isPresent()));
+        assertEquals(0L, feature.frame().publishedGeneration());
         JobCoordinator.Attempt stale = jobs.frame().attempt().orElseThrow();
         assertEquals(JobCoordinator.Lifecycle.COMPLETED_WITH_ISSUES, stale.lifecycle());
         assertEquals("Project changed—Generate again.", stale.summary());
@@ -218,7 +247,7 @@ class OutputFeatureTest {
                 .map(JobCoordinator.Diagnostic::code).toList());
     }
 
-    /** Accepted cancellation before generation starts publishes neither artifacts nor a drawer-reveal effect. */
+    /** Accepted cancellation before generation starts publishes neither artifacts nor a new generation counter. */
     @Test
     void cancelledGenerateNeverPublishesOutput() {
         Settings settings = SettingsTestSupport.installStandardOutput(
@@ -229,8 +258,6 @@ class OutputFeatureTest {
                 "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
         OutputFeature feature = new OutputFeature(projectFlow,
                 () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
-        List<OutputFeature.Update> publications = new java.util.ArrayList<>();
-        feature.observe(publications::add);
 
         assertTrue(feature.dispatch(new OutputFeature.Generate()).accepted());
         assertEquals(JobCoordinator.CancelResponse.ACCEPTED, jobs.requestCancel());
@@ -239,7 +266,7 @@ class OutputFeatureTest {
         assertEquals(JobCoordinator.Lifecycle.CANCELLED,
                 jobs.frame().attempt().orElseThrow().lifecycle());
         assertTrue(feature.frame().generatedOutput().isEmpty());
-        assertTrue(publications.stream().noneMatch(update -> update.effect().isPresent()));
+        assertEquals(0L, feature.frame().publishedGeneration());
     }
 
     /** Settings or command-option changes invalidate accepted Output and stale an in-flight captured basis. */
@@ -258,10 +285,12 @@ class OutputFeatureTest {
         feature.dispatch(new OutputFeature.Generate());
         worker.runNext();
         assertEquals(OutputFeature.Freshness.FRESH, feature.frame().freshness());
+        assertEquals(1L, feature.frame().publishedGeneration());
 
         currentSettings.set(new OutputFeature.GenerationSettings(settings.snapshot(), true));
         feature.refreshGenerationSettings();
         assertEquals(OutputFeature.Freshness.INVALIDATED, feature.frame().freshness());
+        assertEquals(1L, feature.frame().publishedGeneration());
 
         assertTrue(feature.dispatch(new OutputFeature.Generate()).accepted());
         currentSettings.set(new OutputFeature.GenerationSettings(settings.snapshot(), false));
@@ -271,6 +300,7 @@ class OutputFeatureTest {
         assertEquals(List.of("STALE_RESULT"), jobs.frame().attempt().orElseThrow().diagnostics().stream()
                 .map(JobCoordinator.Diagnostic::code).toList());
         assertTrue(feature.frame().generatedOutput().isEmpty());
+        assertEquals(1L, feature.frame().publishedGeneration());
     }
 
     /** BoS selection uses Slider Preset identity and survives tab changes without index-based retargeting. */
@@ -291,6 +321,7 @@ class OutputFeatureTest {
 
         assertTrue(feature.dispatch(new OutputFeature.SelectTab(OutputFeature.Tab.BOS_JSON)).accepted());
         assertTrue(feature.dispatch(new OutputFeature.SelectBosArtifact("Beta")).accepted());
+        assertEquals(1L, feature.frame().publishedGeneration());
         String betaText = feature.frame().displayedText();
         assertEquals(feature.frame().generatedOutput().orElseThrow().getBosJsonArtifacts().get(1).getText(), betaText);
         assertFalse(feature.dispatch(new OutputFeature.SelectBosArtifact("Missing")).accepted());
@@ -299,6 +330,7 @@ class OutputFeatureTest {
         feature.dispatch(new OutputFeature.SelectTab(OutputFeature.Tab.TEMPLATES));
         feature.dispatch(new OutputFeature.SelectTab(OutputFeature.Tab.BOS_JSON));
         assertEquals("Beta", feature.frame().selectedBosArtifact().orElseThrow());
+        assertEquals(1L, feature.frame().publishedGeneration());
     }
 
     /** A linked retry recaptures the repaired Project instead of replaying the failed Generate basis. */
@@ -318,6 +350,7 @@ class OutputFeatureTest {
         worker.runNext();
         JobCoordinator.Attempt failed = jobs.frame().attempt().orElseThrow();
         assertEquals(JobCoordinator.Lifecycle.FAILED, failed.lifecycle());
+        assertEquals(0L, feature.frame().publishedGeneration());
         assertTrue(failed.retryAvailable());
 
         projectFlow.apply(SliderPresetEdits.rename(malformedName, "Repaired"));
@@ -328,6 +361,7 @@ class OutputFeatureTest {
         JobCoordinator.Attempt retried = jobs.frame().attempt().orElseThrow();
         assertEquals(JobCoordinator.Lifecycle.COMPLETED, retried.lifecycle());
         assertEquals(failed.id(), retried.retryOf().orElseThrow());
+        assertEquals(1L, feature.frame().publishedGeneration());
         assertEquals("Repaired", feature.frame().generatedOutput().orElseThrow()
                 .getBosJsonArtifacts().getFirst().getSliderPresetName());
     }

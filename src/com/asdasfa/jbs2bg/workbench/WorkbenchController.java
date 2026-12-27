@@ -394,7 +394,6 @@ public final class WorkbenchController {
             jobSubscription.close();
             closeCoordinator.close();
             settingsArea.close();
-            outputDrawer.close();
         });
         renderNavigation(navigationFrame);
         // The first Project frame fans out to every Area.
@@ -488,7 +487,7 @@ public final class WorkbenchController {
                 pipeline, platform, shell, portraits, satellites, stage);
         npcDatabaseArea = npcDatabase.area();
         mountArea(WorkbenchNavigation.Area.NPC_DATABASE, npcDatabase);
-        mountOutputDrawer(OutputDrawer.load(outputFeature, pipeline, platform, shell, stage));
+        mountOutputDrawer(OutputDrawer.load(outputFeature, platform, shell, stage));
     }
 
     /**
@@ -581,7 +580,8 @@ public final class WorkbenchController {
         /** Re-renders Output against its refreshed generation settings. */
         @Override
         public void generationSettingsChanged() {
-            outputDrawer.refreshGenerationSettings();
+            outputFeature.refreshGenerationSettings();
+            outputDrawer.render(context);
         }
 
         /** Reveals Output through navigation; the automatic reveal carries no focus effect. */
@@ -670,10 +670,12 @@ public final class WorkbenchController {
          */
         @Override
         public void refreshSettings(boolean pair) {
-            if (pair)
+            if (pair) {
                 refreshPublishedSettings();
-            else
-                outputDrawer.refreshGenerationSettings();
+            } else {
+                outputFeature.refreshGenerationSettings();
+                outputDrawer.render(context);
+            }
         }
 
         /** Runs the Project close lifecycle through the shared Project effect loop. */
@@ -695,7 +697,8 @@ public final class WorkbenchController {
         render(projectFlow.frame());
         templatesFeature.refreshSettings();
         templatesArea.render(context);
-        outputDrawer.refreshGenerationSettings();
+        outputFeature.refreshGenerationSettings();
+        outputDrawer.render(context);
     }
 
     /**

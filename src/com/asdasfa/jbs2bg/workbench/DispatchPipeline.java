@@ -212,7 +212,7 @@ public final class DispatchPipeline {
     public enum Gate {
         /**
          * Refuses mutations while a Project-exclusive job runs. Snapshot-derived jobs (Generate, theme) and NPC
-         * Database imports leave the Project editable. Templates, Morphs, Settings and Output use this gate.
+         * Database imports leave the Project editable. Templates, Morphs and Settings use this gate.
          */
         PROJECT_MUTATIONS,
         /**
