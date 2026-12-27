@@ -69,7 +69,7 @@ class OutputFeatureTest {
                         25, 75, 0, 100, false)));
         Settings.Snapshot capturedSettings = settings.snapshot();
         OutputFeature feature = new OutputFeature(projectFlow,
-                () -> new OutputFeature.GenerationSettings(capturedSettings, false));
+                () -> Optional.of(new OutputFeature.GenerationSettings(capturedSettings, false)));
         assertEquals(0L, feature.frame().publishedGeneration());
 
         OutputFeature.Update admitted = feature.dispatch(new OutputFeature.Generate());
@@ -118,7 +118,7 @@ class OutputFeatureTest {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
                 "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
         OutputFeature feature = new OutputFeature(projectFlow,
-                () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
+                () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
         feature.dispatch(new OutputFeature.Generate());
         worker.runNext();
         OutputFeature.Frame fresh = feature.frame();
@@ -161,7 +161,7 @@ class OutputFeatureTest {
                 "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("Stable"));
         OutputFeature feature = new OutputFeature(projectFlow,
-                () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
+                () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
         feature.dispatch(new OutputFeature.Generate());
         worker.runNext();
         assertEquals(OutputFeature.Freshness.FRESH, feature.frame().freshness());
@@ -199,7 +199,7 @@ class OutputFeatureTest {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
                 "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
         OutputFeature feature = new OutputFeature(projectFlow,
-                () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
+                () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
         feature.dispatch(new OutputFeature.Generate());
         worker.runNext();
         feature.dispatch(new OutputFeature.SelectTab(OutputFeature.Tab.MORPHS));
@@ -231,7 +231,7 @@ class OutputFeatureTest {
                 "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("Captured"));
         OutputFeature feature = new OutputFeature(projectFlow,
-                () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
+                () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
 
         assertTrue(feature.dispatch(new OutputFeature.Generate()).accepted());
         projectFlow.apply(SliderPresetEdits.create("Newer"));
@@ -257,7 +257,7 @@ class OutputFeatureTest {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
                 "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
         OutputFeature feature = new OutputFeature(projectFlow,
-                () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
+                () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
 
         assertTrue(feature.dispatch(new OutputFeature.Generate()).accepted());
         assertEquals(JobCoordinator.CancelResponse.ACCEPTED, jobs.requestCancel());
@@ -274,8 +274,8 @@ class OutputFeatureTest {
     void generationSettingsChangesInvalidateAndStaleOutput() {
         Settings settings = SettingsTestSupport.installStandardOutput(
                 temporaryDirectory.resolve("settings"), Map.of("Waist", Float.valueOf(2f)), List.of());
-        AtomicReference<OutputFeature.GenerationSettings> currentSettings = new AtomicReference<>(
-                new OutputFeature.GenerationSettings(settings.snapshot(), false));
+        AtomicReference<Optional<OutputFeature.GenerationSettings>> currentSettings = new AtomicReference<>(
+                Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
@@ -287,18 +287,99 @@ class OutputFeatureTest {
         assertEquals(OutputFeature.Freshness.FRESH, feature.frame().freshness());
         assertEquals(1L, feature.frame().publishedGeneration());
 
-        currentSettings.set(new OutputFeature.GenerationSettings(settings.snapshot(), true));
+        currentSettings.set(Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), true)));
         feature.refreshGenerationSettings();
         assertEquals(OutputFeature.Freshness.INVALIDATED, feature.frame().freshness());
         assertEquals(1L, feature.frame().publishedGeneration());
 
         assertTrue(feature.dispatch(new OutputFeature.Generate()).accepted());
-        currentSettings.set(new OutputFeature.GenerationSettings(settings.snapshot(), false));
+        currentSettings.set(Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
         worker.runNext();
         assertEquals(JobCoordinator.Lifecycle.COMPLETED_WITH_ISSUES,
                 jobs.frame().attempt().orElseThrow().lifecycle());
         assertEquals(List.of("STALE_RESULT"), jobs.frame().attempt().orElseThrow().diagnostics().stream()
                 .map(JobCoordinator.Diagnostic::code).toList());
+        assertTrue(feature.frame().generatedOutput().isEmpty());
+        assertEquals(1L, feature.frame().publishedGeneration());
+    }
+
+    /** Generate refuses immediately without admitting a job when live Settings are unavailable, and rejects null sources. */
+    @Test
+    void generateRefusesWithoutAdmittingJobWhenLiveSettingsAreUnavailable() {
+        Settings settings = SettingsTestSupport.installStandardOutput(
+                temporaryDirectory.resolve("settings"), Map.of(), List.of());
+        AtomicReference<Optional<OutputFeature.GenerationSettings>> currentSettings =
+                new AtomicReference<>(Optional.empty());
+        ManualExecutor worker = new ManualExecutor();
+        JobCoordinator jobs = coordinator(worker);
+        WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
+                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+        projectFlow.apply(SliderPresetEdits.create("Gated"));
+        OutputFeature feature = new OutputFeature(projectFlow, currentSettings::get);
+        long initialRevision = feature.frame().revision();
+
+        OutputFeature.Update refused = feature.dispatch(new OutputFeature.Generate());
+
+        assertFalse(refused.accepted());
+        assertTrue(refused.effect().isEmpty());
+        assertEquals(initialRevision, feature.frame().revision());
+        assertEquals(0L, feature.frame().publishedGeneration());
+        assertFalse(jobs.frame().active());
+        assertTrue(jobs.frame().attempt().isEmpty());
+
+        currentSettings.set(null);
+        assertThrows(NullPointerException.class, () -> feature.dispatch(new OutputFeature.Generate()));
+        assertFalse(jobs.frame().active());
+        assertTrue(jobs.frame().attempt().isEmpty());
+
+        currentSettings.set(Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
+        assertTrue(feature.dispatch(new OutputFeature.Generate()).accepted());
+        worker.runNext();
+        assertEquals(OutputFeature.Freshness.FRESH, feature.frame().freshness());
+        assertEquals(1L, feature.frame().publishedGeneration());
+    }
+
+    /** Losing live Settings invalidates accepted Output and settles any in-flight Generate as stale. */
+    @Test
+    void unavailableLiveSettingsInvalidateFreshOutputAndStaleInFlightGenerate() {
+        Settings settings = SettingsTestSupport.installStandardOutput(
+                temporaryDirectory.resolve("settings"), Map.of(), List.of());
+        OutputFeature.GenerationSettings live = new OutputFeature.GenerationSettings(settings.snapshot(), false);
+        AtomicReference<Optional<OutputFeature.GenerationSettings>> currentSettings =
+                new AtomicReference<>(Optional.of(live));
+        ManualExecutor worker = new ManualExecutor();
+        JobCoordinator jobs = coordinator(worker);
+        WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
+                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+        projectFlow.apply(SliderPresetEdits.create("LiveThenLost"));
+        OutputFeature feature = new OutputFeature(projectFlow, currentSettings::get);
+
+        assertTrue(feature.dispatch(new OutputFeature.Generate()).accepted());
+        worker.runNext();
+        assertEquals(OutputFeature.Freshness.FRESH, feature.frame().freshness());
+        assertEquals(1L, feature.frame().publishedGeneration());
+
+        currentSettings.set(Optional.empty());
+        assertTrue(feature.refreshGenerationSettings().accepted());
+        assertEquals(OutputFeature.Freshness.INVALIDATED, feature.frame().freshness());
+        assertTrue(feature.frame().generatedOutput().isEmpty());
+        assertEquals(1L, feature.frame().publishedGeneration());
+
+        long invalidatedRevision = feature.frame().revision();
+        assertTrue(feature.refreshGenerationSettings().accepted());
+        assertEquals(invalidatedRevision, feature.frame().revision());
+
+        currentSettings.set(Optional.of(live));
+        assertTrue(feature.dispatch(new OutputFeature.Generate()).accepted());
+        currentSettings.set(Optional.empty());
+        worker.runNext();
+
+        JobCoordinator.Attempt stale = jobs.frame().attempt().orElseThrow();
+        assertEquals(JobCoordinator.Lifecycle.COMPLETED_WITH_ISSUES, stale.lifecycle());
+        assertEquals(List.of("STALE_RESULT"), stale.diagnostics().stream()
+                .map(JobCoordinator.Diagnostic::code).toList());
+        assertTrue(stale.effectsCommitted().isEmpty());
+        assertEquals(OutputFeature.Freshness.INVALIDATED, feature.frame().freshness());
         assertTrue(feature.frame().generatedOutput().isEmpty());
         assertEquals(1L, feature.frame().publishedGeneration());
     }
@@ -315,7 +396,7 @@ class OutputFeatureTest {
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.create("Beta"));
         OutputFeature feature = new OutputFeature(projectFlow,
-                () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
+                () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
         feature.dispatch(new OutputFeature.Generate());
         worker.runNext();
 
@@ -345,7 +426,7 @@ class OutputFeatureTest {
         String malformedName = "Broken\uD800";
         projectFlow.apply(SliderPresetEdits.create(malformedName));
         OutputFeature feature = new OutputFeature(projectFlow,
-                () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
+                () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
         feature.dispatch(new OutputFeature.Generate());
         worker.runNext();
         JobCoordinator.Attempt failed = jobs.frame().attempt().orElseThrow();
@@ -366,6 +447,54 @@ class OutputFeatureTest {
                 .getBosJsonArtifacts().getFirst().getSliderPresetName());
     }
 
+    /** Generate retry reports a clear unavailable reason while live Settings are absent and succeeds once restored. */
+    @Test
+    void generateRetryRefusesWithReasonWhileLiveSettingsAreUnavailable() {
+        Settings settings = SettingsTestSupport.installStandardOutput(
+                temporaryDirectory.resolve("settings"), Map.of(), List.of());
+        OutputFeature.GenerationSettings live = new OutputFeature.GenerationSettings(settings.snapshot(), false);
+        AtomicReference<Optional<OutputFeature.GenerationSettings>> currentSettings =
+                new AtomicReference<>(Optional.of(live));
+        ManualExecutor worker = new ManualExecutor();
+        JobCoordinator jobs = coordinator(worker);
+        WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
+                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+        String malformedName = "Broken\uD800";
+        projectFlow.apply(SliderPresetEdits.create(malformedName));
+        OutputFeature feature = new OutputFeature(projectFlow, currentSettings::get);
+
+        assertTrue(feature.dispatch(new OutputFeature.Generate()).accepted());
+        worker.runNext();
+        JobCoordinator.Attempt failed = jobs.frame().attempt().orElseThrow();
+        assertEquals(JobCoordinator.Lifecycle.FAILED, failed.lifecycle());
+        assertTrue(failed.retryAvailable());
+
+        projectFlow.apply(SliderPresetEdits.rename(malformedName, "Repaired"));
+        feature.acceptProjectFrame(projectFlow.frame());
+        currentSettings.set(Optional.empty());
+
+        JobCoordinator.Admission refused = jobs.retry(failed.id());
+
+        assertFalse(refused.admitted());
+        assertEquals(Optional.of("Live Settings are unavailable; save or reload Settings before generating."),
+                refused.activeOperation());
+        assertFalse(jobs.frame().active());
+        assertEquals(failed.id(), jobs.frame().attempt().orElseThrow().id());
+        assertEquals(0L, feature.frame().publishedGeneration());
+
+        currentSettings.set(Optional.of(live));
+        JobCoordinator.Admission admitted = jobs.retry(failed.id());
+
+        assertTrue(admitted.admitted());
+        worker.runNext();
+        JobCoordinator.Attempt retried = jobs.frame().attempt().orElseThrow();
+        assertEquals(JobCoordinator.Lifecycle.COMPLETED, retried.lifecycle());
+        assertEquals(failed.id(), retried.retryOf().orElseThrow());
+        assertEquals(1L, feature.frame().publishedGeneration());
+        assertEquals("Repaired", feature.frame().generatedOutput().orElseThrow()
+                .getBosJsonArtifacts().getFirst().getSliderPresetName());
+    }
+
     /** Copy captures the selected accepted artifact text instead of reading mutable JavaFX control state. */
     @Test
     void copyUsesTheSameAcceptedArtifactDisplayedByTheSelectedOutputTab() {
@@ -377,7 +506,7 @@ class OutputFeatureTest {
                 "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("Copied"));
         OutputFeature feature = new OutputFeature(projectFlow,
-                () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
+                () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
         feature.dispatch(new OutputFeature.Generate());
         worker.runNext();
         feature.dispatch(new OutputFeature.SelectTab(OutputFeature.Tab.BOS_JSON));
@@ -406,7 +535,7 @@ class OutputFeatureTest {
                 "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("Captured export"));
         OutputFeature feature = new OutputFeature(projectFlow,
-                () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
+                () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
         feature.dispatch(new OutputFeature.Generate());
         worker.runNext();
         List<OutputArtifact> accepted = feature.frame().generatedOutput().orElseThrow().getArtifacts();
@@ -454,7 +583,7 @@ class OutputFeatureTest {
                 "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("Retry export"));
         OutputFeature feature = new OutputFeature(projectFlow,
-                () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
+                () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
         feature.dispatch(new OutputFeature.Generate());
         worker.runNext();
         Files.createDirectory(temporaryDirectory.resolve("templates.ini"));
@@ -493,7 +622,7 @@ class OutputFeatureTest {
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.create("Beta"));
         OutputFeature feature = new OutputFeature(projectFlow,
-                () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
+                () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
         feature.dispatch(new OutputFeature.Generate());
         worker.runNext();
         feature.dispatch(new OutputFeature.SelectTab(OutputFeature.Tab.BOS_JSON));
@@ -536,7 +665,7 @@ class OutputFeatureTest {
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.create("Beta"));
         OutputFeature feature = new OutputFeature(projectFlow,
-                () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
+                () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
         feature.dispatch(new OutputFeature.Generate());
         worker.runNext();
         feature.dispatch(new OutputFeature.SelectTab(OutputFeature.Tab.BOS_JSON));
@@ -577,7 +706,7 @@ class OutputFeatureTest {
                 "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("Selected"));
         OutputFeature feature = new OutputFeature(projectFlow,
-                () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
+                () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
         feature.dispatch(new OutputFeature.Generate());
         worker.runNext();
         feature.dispatch(new OutputFeature.SelectTab(OutputFeature.Tab.BOS_JSON));
@@ -603,6 +732,45 @@ class OutputFeatureTest {
         assertArrayEquals(selected.getBytes(), Files.readAllBytes(temporaryDirectory.resolve("extensionless.json")));
     }
 
+    /** Pending application shutdown refuses Export and ExportSelected before emitting any native chooser effect. */
+    @Test
+    void exportAndExportSelectedRefuseWhileShutdownIsRequested() {
+        Settings settings = SettingsTestSupport.installStandardOutput(
+                temporaryDirectory.resolve("settings"), Map.of(), List.of());
+        ManualExecutor worker = new ManualExecutor();
+        JobCoordinator jobs = coordinator(worker);
+        WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
+                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+        projectFlow.apply(SliderPresetEdits.create("Shutdown"));
+        OutputFeature feature = new OutputFeature(projectFlow,
+                () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
+        feature.dispatch(new OutputFeature.Generate());
+        worker.runNext();
+        feature.dispatch(new OutputFeature.SelectTab(OutputFeature.Tab.BOS_JSON));
+        assertEquals(OutputFeature.Freshness.FRESH, feature.frame().freshness());
+
+        assertEquals(JobCoordinator.ShutdownResponse.READY, jobs.requestShutdown());
+        assertTrue(jobs.frame().shutdownRequested());
+        assertFalse(jobs.frame().active());
+
+        OutputFeature.Update exportDuringShutdown = feature.dispatch(new OutputFeature.Export());
+        assertFalse(exportDuringShutdown.accepted());
+        assertTrue(exportDuringShutdown.effect().isEmpty());
+
+        OutputFeature.Update selectedDuringShutdown = feature.dispatch(new OutputFeature.ExportSelected());
+        assertFalse(selectedDuringShutdown.accepted());
+        assertTrue(selectedDuringShutdown.effect().isEmpty());
+
+        assertTrue(jobs.resumeAfterShutdown());
+        OutputFeature.Update exportAfterResume = feature.dispatch(new OutputFeature.Export());
+        assertTrue(exportAfterResume.accepted());
+        assertInstanceOf(OutputFeature.ChooseExportDirectory.class, exportAfterResume.effect().orElseThrow());
+
+        OutputFeature.Update selectedAfterResume = feature.dispatch(new OutputFeature.ExportSelected());
+        assertTrue(selectedAfterResume.accepted());
+        assertInstanceOf(OutputFeature.ChooseExportFile.class, selectedAfterResume.effect().orElseThrow());
+    }
+
     /** Usable output with unassigned targets publishes with structured warnings instead of a legacy popup. */
     @Test
     void unassignedTargetsPublishAcceptedOutputWithActivityDiagnostics() {
@@ -615,7 +783,7 @@ class OutputFeatureTest {
         projectFlow.apply(SliderPresetEdits.create("Available"));
         projectFlow.apply(CustomMorphTargetEdits.create("Unassigned", List.of()));
         OutputFeature feature = new OutputFeature(projectFlow,
-                () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
+                () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
 
         feature.dispatch(new OutputFeature.Generate());
         worker.runNext();
@@ -665,7 +833,7 @@ class OutputFeatureTest {
                     "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
             projectFlow.apply(SliderPresetEdits.create("LockedExport"));
             OutputFeature feature = new OutputFeature(projectFlow,
-                    () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
+                    () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
             feature.dispatch(new OutputFeature.Generate());
             worker.runNext();
             assertEquals(OutputFeature.Freshness.FRESH, feature.frame().freshness());

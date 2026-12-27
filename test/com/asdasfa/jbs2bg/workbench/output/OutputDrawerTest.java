@@ -63,8 +63,9 @@ class OutputDrawerTest extends ModuleTest<OutputDrawer> {
     @Override
     protected Mount<OutputDrawer> mount(Collaborators collaborators) {
         Settings settings = collaborators.environment().settings();
-        feature = new OutputFeature(collaborators.flow(),
-                () -> new OutputFeature.GenerationSettings(settings.snapshot(), omitRedundantSliders));
+        feature = new OutputFeature(collaborators.flow(), () -> settingsLive
+                ? Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), omitRedundantSliders))
+                : Optional.empty());
         ShellPort shellPort = observeReveal(collaborators.shell());
         OutputDrawer.Loaded loaded = OutputDrawer.load(feature, collaborators.platform(), shellPort,
                 collaborators.stage());
@@ -256,19 +257,27 @@ class OutputDrawerTest extends ModuleTest<OutputDrawer> {
     }
 
     /**
-     * Without live Settings, Generate is disabled and its keyboard dispatch is refused before any job starts, since the
-     * shortcut bypasses the disabled button.
+     * Without live Settings, Generate is disabled and its keyboard dispatch is refused by OutputFeature before any job
+     * starts, since the shortcut bypasses the disabled button; restoring live Settings re-enables both.
      */
     @Test
     void generateNeedsLiveSettingsEvenFromTheKeyboard() throws Exception {
         settingsLive = false;
         FxTestToolkit.runOnFxThread(() -> {
             OutputDrawer drawer = host().module();
+            Button generate = hosted().node("generateOutputButton");
 
-            assertTrue(hosted().<Button>node("generateOutputButton").isDisabled());
+            assertTrue(generate.isDisabled());
             drawer.dispatch(new OutputFeature.Generate());
             assertFalse(hosted().flow().jobs().frame().active());
             assertTrue(hosted().flow().jobs().frame().attempt().isEmpty());
+
+            settingsLive = true;
+            hosted().renderContext();
+            assertFalse(generate.isDisabled());
+            drawer.dispatch(new OutputFeature.Generate());
+            assertEquals(OutputFeature.Freshness.FRESH, feature.frame().freshness());
+            assertEquals(List.of("revealOutput()"), shell.requests());
         });
     }
 
@@ -533,7 +542,7 @@ class OutputDrawerTest extends ModuleTest<OutputDrawer> {
         flow.apply(SliderPresetEdits.create("Preexisting"));
         Settings settings = fixture().environment().settings();
         OutputFeature prePopulated = new OutputFeature(flow,
-                () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
+                () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
         prePopulated.dispatch(new OutputFeature.Generate());
         worker.runNext();
         assertEquals(1L, prePopulated.frame().publishedGeneration());

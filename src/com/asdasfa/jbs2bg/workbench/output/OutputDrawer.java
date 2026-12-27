@@ -215,12 +215,7 @@ public final class OutputDrawer {
      * @param intent the Output task
      */
     public void dispatch(OutputFeature.Intent intent) {
-        Objects.requireNonNull(intent, "intent");
-        if (intent instanceof OutputFeature.Generate && !context.settingsLiveAvailable()) {
-            // Keyboard generation bypasses the disabled button, so enforce the same Settings prerequisite here.
-            return;
-        }
-        OutputFeature.Update update = feature.dispatch(intent);
+        OutputFeature.Update update = feature.dispatch(Objects.requireNonNull(intent, "intent"));
         renderIfNeeded(update.frame(), !update.accepted());
         update.effect().ifPresent(this::applyEffect);
     }

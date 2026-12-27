@@ -24,6 +24,8 @@ import com.asdasfa.jbs2bg.workbench.jobs.JobCoordinator;
  */
 public final class OutputFeature {
     private static final String STALE_MESSAGE = "Project changed—Generate again.";
+    private static final String LIVE_SETTINGS_UNAVAILABLE_MESSAGE =
+            "Live Settings are unavailable; save or reload Settings before generating.";
 
     private final WorkbenchProjectFlow projectFlow;
     private final GenerationSettingsSource generationSettingsSource;
@@ -92,8 +94,12 @@ public final class OutputFeature {
 
     /** Invalidates accepted artifacts after one output-affecting Settings/options publication. */
     public Update refreshGenerationSettings() {
-        if (frame.basis().stream().noneMatch(basis ->
-                !basis.generationSettings().equals(generationSettingsSource.capture())))
+        Optional<OutputBasis> currentBasis = frame.basis();
+        if (currentBasis.isEmpty())
+            return update(true, Optional.empty());
+        Optional<GenerationSettings> currentSettings = captureGenerationSettings();
+        if (currentSettings.isPresent()
+                && currentBasis.orElseThrow().generationSettings().equals(currentSettings.orElseThrow()))
             return update(true, Optional.empty());
         selectedBosArtifact = null;
         commit(Optional.empty(), Optional.empty(), Freshness.INVALIDATED, Optional.empty());
@@ -129,8 +135,9 @@ public final class OutputFeature {
 
     /** Captures the complete accepted batch before asking the platform for one destination directory. */
     private Update requestExport() {
+        JobCoordinator.Frame jobFrame = projectFlow.jobs().frame();
         if (frame.freshness() != Freshness.FRESH || frame.generatedOutput().isEmpty()
-                || projectFlow.jobs().frame().active())
+                || jobFrame.active() || jobFrame.shutdownRequested())
             return update(false, Optional.empty());
         long token = nextEffectToken++;
         pendingExport = new PendingExport(token, frame.generatedOutput().orElseThrow(), frame.basis().orElseThrow());
@@ -161,8 +168,9 @@ public final class OutputFeature {
     /** Captures the selected accepted BoS artifact before asking the platform for one file destination. */
     private Update requestSelectedExport() {
         Optional<OutputArtifact> artifact = frame.displayedArtifact();
+        JobCoordinator.Frame jobFrame = projectFlow.jobs().frame();
         if (frame.freshness() != Freshness.FRESH || selectedTab != Tab.BOS_JSON || artifact.isEmpty()
-                || projectFlow.jobs().frame().active())
+                || jobFrame.active() || jobFrame.shutdownRequested())
             return update(false, Optional.empty());
         long token = nextEffectToken++;
         OutputArtifact accepted = artifact.orElseThrow();
@@ -246,7 +254,10 @@ public final class OutputFeature {
 
     /** Captures one coherent basis and submits it without queueing behind another application job. */
     private Update generate() {
-        OutputBasis basis = new OutputBasis(projectFlow.frame().snapshot(), generationSettingsSource.capture());
+        Optional<GenerationSettings> generationSettings = captureGenerationSettings();
+        if (generationSettings.isEmpty())
+            return update(false, Optional.empty());
+        OutputBasis basis = new OutputBasis(projectFlow.frame().snapshot(), generationSettings.orElseThrow());
         long generationToken = nextGenerationToken++;
         long previousGenerationToken = currentGenerationToken;
         currentGenerationToken = generationToken;
@@ -295,15 +306,36 @@ public final class OutputFeature {
                     : JobCoordinator.Result.completedWithIssues(candidate,
                     unassignedSummary("Output generated", warnings.size()), List.of(), warnings);
         }, (attempt, result) -> acceptCompletion(generationToken, result),
-                Optional.of(this::recaptureGenerationSubmission), this::resolveCompletion);
+                Optional.of(generationRetryFactory()), this::resolveCompletion);
+    }
+
+    /** Requires live Settings to be available before recapturing a linked Generate retry. */
+    private JobCoordinator.RetryFactory<GeneratedCandidate> generationRetryFactory() {
+        return new JobCoordinator.RetryFactory<>() {
+            /** {@inheritDoc} */
+            @Override
+            public JobCoordinator.Submission<GeneratedCandidate> recapture() {
+                return recaptureGenerationSubmission();
+            }
+
+            /** {@inheritDoc} */
+            @Override
+            public Optional<String> unavailableReason() {
+                return captureGenerationSettings().isEmpty()
+                        ? Optional.of(LIVE_SETTINGS_UNAVAILABLE_MESSAGE)
+                        : Optional.empty();
+            }
+        };
     }
 
     /** Recaptures every Project and Settings input for a linked user-requested retry. */
     private JobCoordinator.Submission<GeneratedCandidate> recaptureGenerationSubmission() {
+        GenerationSettings generationSettings = captureGenerationSettings()
+                .orElseThrow(() -> new IllegalStateException(LIVE_SETTINGS_UNAVAILABLE_MESSAGE));
         long generationToken = nextGenerationToken++;
         currentGenerationToken = generationToken;
         return generationSubmission(generationToken,
-                new OutputBasis(projectFlow.frame().snapshot(), generationSettingsSource.capture()));
+                new OutputBasis(projectFlow.frame().snapshot(), generationSettings));
     }
 
     /** Accepts only the latest fresh usable completion, leaving prior accepted artifacts untouched otherwise. */
@@ -486,7 +518,14 @@ public final class OutputFeature {
         ProjectSnapshot currentProject = projectFlow.frame().snapshot();
         if (!basis.projectSnapshot().getContentVersion().equals(currentProject.getContentVersion()))
             return false;
-        return basis.generationSettings().equals(generationSettingsSource.capture());
+        return captureGenerationSettings()
+                .map(basis.generationSettings()::equals)
+                .orElse(false);
+    }
+
+    /** Captures current live generation settings, rejecting a null-returning source immediately. */
+    private Optional<GenerationSettings> captureGenerationSettings() {
+        return Objects.requireNonNull(generationSettingsSource.capture(), "generationSettings");
     }
 
     /** Converts one structured BoS validation failure into central Activity evidence. */
@@ -680,8 +719,8 @@ public final class OutputFeature {
     /** Supplies one detached settings/options value at admission and freshness boundaries. */
     @FunctionalInterface
     public interface GenerationSettingsSource {
-        /** @return current immutable generation settings and options */
-        GenerationSettings capture();
+        /** @return current immutable generation settings and options, or empty when live Settings are unavailable */
+        Optional<GenerationSettings> capture();
     }
 
     /** Task family owned by Output. */

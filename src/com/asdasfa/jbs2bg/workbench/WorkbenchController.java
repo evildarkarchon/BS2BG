@@ -319,8 +319,10 @@ public final class WorkbenchController {
         settingsFeature = new SettingsFeature(settings, environment.settingsStartup(),
                 environment.preferencesDirectory(), environment.migrationPolicy());
         settingsJobs = new SettingsJobRunner(settingsFeature, settings, projectFlow.jobs());
-        outputFeature = new OutputFeature(projectFlow, () -> new OutputFeature.GenerationSettings(
-                settings.snapshot(), settingsFeature.frame().omitRedundantSliders()));
+        outputFeature = new OutputFeature(projectFlow, () -> settingsFeature.frame().liveAvailable()
+                ? Optional.of(new OutputFeature.GenerationSettings(
+                        settings.snapshot(), settingsFeature.frame().omitRedundantSliders()))
+                : Optional.empty());
         stage = Objects.requireNonNull(ownerStage, "ownerStage");
         platform = Objects.requireNonNull(platformAdapter, "platformAdapter");
         pipeline = new DispatchPipeline(feedback, new DispatchPipeline.DialogPort() {
