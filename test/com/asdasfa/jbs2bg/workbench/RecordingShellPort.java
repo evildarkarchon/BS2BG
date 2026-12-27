@@ -25,6 +25,7 @@ public final class RecordingShellPort implements ShellPort {
     private WorkbenchNavigation.FocusTarget focusTarget =
             new WorkbenchNavigation.FocusTarget(WorkbenchNavigation.Area.NPC_DATABASE,
                     WorkbenchNavigation.Landmark.PRIMARY_CONTENT);
+    private Runnable onRevealOutput;
 
     /** @return the feedback model publications are applied to; the fixture's pipeline shares it */
     public WorkbenchFeedback feedback() {
@@ -54,10 +55,12 @@ public final class RecordingShellPort implements ShellPort {
         requests.add("generationSettingsChanged()");
     }
 
-    /** Records the request. */
+    /** Records the request and runs any registered reveal hook. */
     @Override
     public void revealOutput() {
         requests.add("revealOutput()");
+        if (onRevealOutput != null)
+            onRevealOutput.run();
     }
 
     /** Records the request with the assignment's editor ID, or {@code none}. */
@@ -113,5 +116,15 @@ public final class RecordingShellPort implements ShellPort {
      */
     public void focusTargetIs(WorkbenchNavigation.FocusTarget target) {
         focusTarget = Objects.requireNonNull(target, "target");
+    }
+
+    /**
+     * Registers a hook invoked immediately after {@link #revealOutput()} records the request, so a test can observe
+     * drawer state at the instant reveal runs.
+     *
+     * @param hook callback to run on reveal, or {@code null} to clear it
+     */
+    public void onRevealOutput(Runnable hook) {
+        onRevealOutput = hook;
     }
 }

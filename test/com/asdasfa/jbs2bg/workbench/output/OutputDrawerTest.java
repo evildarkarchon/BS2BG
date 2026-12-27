@@ -9,6 +9,8 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 
@@ -17,6 +19,8 @@ import com.asdasfa.jbs2bg.fx.FxTestToolkit;
 import com.asdasfa.jbs2bg.project.SliderPresetEdits;
 import com.asdasfa.jbs2bg.testing.ManualExecutor;
 import com.asdasfa.jbs2bg.workbench.ModuleTest;
+import com.asdasfa.jbs2bg.workbench.RecordingShellPort;
+import com.asdasfa.jbs2bg.workbench.WorkbenchContext;
 import com.asdasfa.jbs2bg.workbench.WorkbenchFeedback;
 import com.asdasfa.jbs2bg.workbench.WorkbenchNavigation.Landmark;
 import com.asdasfa.jbs2bg.workbench.WorkbenchProjectFlow;
@@ -26,6 +30,7 @@ import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
+import javafx.scene.control.ComboBox;
 import javafx.scene.control.Control;
 import javafx.scene.control.Labeled;
 import javafx.scene.control.Slider;
@@ -33,6 +38,7 @@ import javafx.scene.control.Tab;
 import javafx.scene.control.TabPane;
 import javafx.scene.control.TextArea;
 import javafx.scene.layout.VBox;
+import javafx.stage.Stage;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -45,15 +51,18 @@ class OutputDrawerTest extends ModuleTest<OutputDrawer> {
     private static final String EMPTY_TEXT = "Generate Project output to inspect it here.";
     // The context's live-Settings flag; a test clears it to stand for rejected startup Settings.
     private boolean settingsLive = true;
+    private boolean omitRedundantSliders;
+    private OutputFeature feature;
 
     /** Builds the Output feature the shell would, and loads the drawer through its production loader. */
     @Override
     protected Mount<OutputDrawer> mount(Collaborators collaborators) {
         Settings settings = collaborators.environment().settings();
-        OutputFeature feature = new OutputFeature(collaborators.flow(),
-                () -> new OutputFeature.GenerationSettings(settings.snapshot(), false));
-        OutputDrawer.Loaded loaded = OutputDrawer.load(feature, collaborators.pipeline(), collaborators.platform(),
-                collaborators.shell(), collaborators.stage());
+        feature = new OutputFeature(collaborators.flow(), () -> settingsLive
+                ? Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), omitRedundantSliders))
+                : Optional.empty());
+        OutputDrawer.Loaded loaded = OutputDrawer.load(feature, collaborators.platform(), collaborators.shell(),
+                collaborators.stage());
         OutputDrawer drawer = loaded.drawer();
         // The shell reveals the drawer only through navigation; the hosted drawer is always the revealed one.
         drawer.reveal(true);
@@ -66,6 +75,21 @@ class OutputDrawerTest extends ModuleTest<OutputDrawer> {
     @Override
     protected boolean settingsLiveAvailable() {
         return settingsLive;
+    }
+
+    /** One started test fixture paired with a manually stepped worker, coordinator, and Project flow. */
+    private record ManualFlow(ManualExecutor worker, JobCoordinator jobs, WorkbenchProjectFlow flow) {
+    }
+
+    /** Starts Settings, creates a manually stepped Project flow, and seeds the requested Slider Presets. */
+    private ManualFlow manualFlow(String... presetNames) throws Exception {
+        assertTrue(fixture().startup().isSuccessful());
+        ManualExecutor worker = new ManualExecutor();
+        JobCoordinator jobs = manualJobs(worker);
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture().newSession(), jobs);
+        for (String presetName : presetNames)
+            flow.apply(SliderPresetEdits.create(presetName));
+        return new ManualFlow(worker, jobs, flow);
     }
 
     /** A coordinator whose worker lane the test advances by hand, publishing inline. */
@@ -185,35 +209,37 @@ class OutputDrawerTest extends ModuleTest<OutputDrawer> {
     }
 
     /**
-     * Without live Settings, Generate is disabled and its keyboard dispatch is refused before any job starts, since the
-     * shortcut bypasses the disabled button.
+     * Without live Settings, Generate is disabled and its keyboard dispatch is refused by OutputFeature before any job
+     * starts, since the shortcut bypasses the disabled button; restoring live Settings re-enables both.
      */
     @Test
     void generateNeedsLiveSettingsEvenFromTheKeyboard() throws Exception {
         settingsLive = false;
         FxTestToolkit.runOnFxThread(() -> {
             OutputDrawer drawer = host().module();
+            Button generate = hosted().node("generateOutputButton");
 
-            assertTrue(hosted().<Button>node("generateOutputButton").isDisabled());
+            assertTrue(generate.isDisabled());
             drawer.dispatch(new OutputFeature.Generate());
             assertFalse(hosted().flow().jobs().frame().active());
             assertTrue(hosted().flow().jobs().frame().attempt().isEmpty());
+
+            settingsLive = true;
+            hosted().renderContext();
+            assertFalse(generate.isDisabled());
+            drawer.dispatch(new OutputFeature.Generate());
+            assertEquals(OutputFeature.Freshness.FRESH, feature.frame().freshness());
+            assertEquals(List.of("revealOutput()"), shell.requests());
         });
     }
 
     /** Ctrl+G publishes all captured Output tabs through the central job without moving editor focus. */
     @Test
     void generateRendersReadOnlyOutputTabsWithoutStealingFocus() throws Exception {
-        Settings.Result initialized = fixture().startup();
-        assertTrue(initialized.isSuccessful());
-        ManualExecutor worker = new ManualExecutor();
-        JobCoordinator jobs = manualJobs(worker);
-        WorkbenchProjectFlow flow = new WorkbenchProjectFlow(
-                "BS2BG Preview", fixture().newSession(), jobs);
-        flow.apply(SliderPresetEdits.create("Generated UI"));
+        ManualFlow manual = manualFlow("Generated UI");
 
         FxTestToolkit.runOnFxThread(() -> {
-            host(flow).show();
+            host(manual.flow()).show();
             Scene scene = hosted().stage().getScene();
             TextArea templates = hosted().node("templatesOutputText");
             // The focus witness is a drawer control the Generate render rewrites; the drawer must not move focus.
@@ -222,9 +248,9 @@ class OutputDrawerTest extends ModuleTest<OutputDrawer> {
             hosted().module().dispatch(new OutputFeature.Generate());
 
             Button generate = hosted().node("generateOutputButton");
-            assertTrue(jobs.frame().active());
+            assertTrue(manual.jobs().frame().active());
             assertTrue(generate.isDisabled());
-            worker.runNext();
+            manual.worker().runNext();
 
             assertEquals(List.of("revealOutput()"), shell.requests());
             TabPane tabs = hosted().node("outputTabs");
@@ -246,26 +272,20 @@ class OutputDrawerTest extends ModuleTest<OutputDrawer> {
     /** Output controls realize accepted copy and complete/selected export effects without reading editable UI state. */
     @Test
     void copyAndExportOutputUseThePlatformAdapterAndCentralJobPath() throws Exception {
-        Settings.Result initialized = fixture().startup();
-        assertTrue(initialized.isSuccessful());
-        ManualExecutor worker = new ManualExecutor();
-        JobCoordinator jobs = manualJobs(worker);
-        WorkbenchProjectFlow flow = new WorkbenchProjectFlow(
-                "BS2BG Preview", fixture().newSession(), jobs);
-        flow.apply(SliderPresetEdits.create("Platform Output"));
+        ManualFlow manual = manualFlow("Platform Output");
         Path completeDirectory = Files.createDirectory(temporaryDirectory.resolve("complete-output"));
         Path selectedFile = temporaryDirectory.resolve("selected.JSON");
         platform.respondOutputDirectoryWith(Optional.of(completeDirectory));
         platform.respondOutputFileWith(Optional.of(selectedFile));
 
         FxTestToolkit.runOnFxThread(() -> {
-            host(flow).show();
+            host(manual.flow()).show();
             Scene scene = hosted().stage().getScene();
             TextArea templates = hosted().node("templatesOutputText");
             // The focus witness is a drawer control; copy and both exports must leave focus where it was.
             templates.requestFocus();
             hosted().<Button>node("generateOutputButton").fire();
-            worker.runNext();
+            manual.worker().runNext();
 
             Button copy = hosted().node("copyOutputButton");
             Button exportAll = hosted().node("exportOutputButton");
@@ -279,9 +299,9 @@ class OutputDrawerTest extends ModuleTest<OutputDrawer> {
 
             // The shell's Ctrl+E calls the drawer's dispatch with Export.
             hosted().module().dispatch(new OutputFeature.Export());
-            assertTrue(jobs.frame().active());
+            assertTrue(manual.jobs().frame().active());
             assertTrue(exportAll.isDisabled());
-            worker.runNext();
+            manual.worker().runNext();
             assertArrayEquals(templates.getText().getBytes(StandardCharsets.UTF_8),
                     Files.readAllBytes(completeDirectory.resolve("templates.ini")));
             assertSame(templates, scene.getFocusOwner());
@@ -292,9 +312,242 @@ class OutputDrawerTest extends ModuleTest<OutputDrawer> {
             assertFalse(selectedExport.isDisabled());
             String bos = hosted().<TextArea>node("bosOutputText").getText();
             selectedExport.fire();
-            worker.runNext();
+            manual.worker().runNext();
             assertArrayEquals(bos.getBytes(StandardCharsets.UTF_8), Files.readAllBytes(selectedFile));
             hosted().stage().close();
+        });
+    }
+
+    /**
+     * Pure-pull reconciliation: accepting a changed Project frame updates OutputFeature without pushing a paint into
+     * OutputDrawer before the shell delivers the fresh WorkbenchContext.
+     */
+    @Test
+    void acceptProjectFrameDoesNotPaintBeforeRenderContext() throws Exception {
+        ManualFlow manual = manualFlow("Before Edit");
+
+        FxTestToolkit.runOnFxThread(() -> {
+            host(manual.flow());
+            hosted().module().dispatch(new OutputFeature.Generate());
+            manual.worker().runNext();
+
+            TextArea templates = hosted().node("templatesOutputText");
+            Button copy = hosted().node("copyOutputButton");
+            assertTrue(templates.getText().startsWith("Before Edit="));
+            assertFalse(copy.isDisabled());
+            assertEquals(List.of("revealOutput()"), shell.requests());
+
+            manual.flow().apply(SliderPresetEdits.create("Edited"));
+            feature.acceptProjectFrame(manual.flow().frame());
+
+            assertTrue(templates.getText().startsWith("Before Edit="));
+            assertFalse(copy.isDisabled());
+
+            hosted().renderContext();
+
+            assertEquals("Project changed—Generate again.", templates.getText());
+            assertTrue(copy.isDisabled());
+            assertEquals(List.of("revealOutput()"), shell.requests());
+        });
+    }
+
+    /**
+     * Generate completion paints controls and invokes revealOutput once against the fresh terminal WorkbenchContext
+     * (all actions enabled, never stale anyJobActive), and re-entrant or repeated renders do not reveal again.
+     */
+    @Test
+    void generateCompletionPaintsAndRevealsOnceAgainstFreshWorkbenchContext() throws Exception {
+        ManualFlow manual = manualFlow("Fresh Context");
+
+        FxTestToolkit.runOnFxThread(() -> {
+            host(manual.flow());
+            Button generate = hosted().node("generateOutputButton");
+            Button copy = hosted().node("copyOutputButton");
+            Button exportAll = hosted().node("exportOutputButton");
+            TextArea templates = hosted().node("templatesOutputText");
+
+            AtomicBoolean revealed = new AtomicBoolean();
+            AtomicBoolean generateDisabledAtReveal = new AtomicBoolean(true);
+            AtomicBoolean copyDisabledAtReveal = new AtomicBoolean(true);
+            AtomicBoolean exportDisabledAtReveal = new AtomicBoolean(true);
+            AtomicReference<String> textAtReveal = new AtomicReference<>();
+            shell.onRevealOutput(() -> {
+                revealed.set(true);
+                generateDisabledAtReveal.set(generate.isDisabled());
+                copyDisabledAtReveal.set(copy.isDisabled());
+                exportDisabledAtReveal.set(exportAll.isDisabled());
+                textAtReveal.set(templates.getText());
+                hosted().renderContext();
+            });
+
+            hosted().module().dispatch(new OutputFeature.Generate());
+            assertTrue(generate.isDisabled());
+            assertTrue(exportAll.isDisabled());
+
+            manual.worker().runNext();
+
+            assertTrue(revealed.get());
+            assertFalse(generateDisabledAtReveal.get());
+            assertFalse(copyDisabledAtReveal.get());
+            assertFalse(exportDisabledAtReveal.get());
+            assertTrue(textAtReveal.get().startsWith("Fresh Context="));
+            assertEquals(List.of("revealOutput()"), shell.requests());
+
+            hosted().renderContext();
+            assertEquals(List.of("revealOutput()"), shell.requests());
+        });
+    }
+
+    /**
+     * Reveal tracks monotonic publishedGeneration: secondary transitions never re-reveal, rejected BoS selections
+     * resync the choice control, and a second fresh Generate reveals once more.
+     */
+    @Test
+    void revealsOncePerPublishedGenerationAndNeverOnSecondaryTransitions() throws Exception {
+        ManualFlow manual = manualFlow("Alpha", "Beta");
+
+        FxTestToolkit.runOnFxThread(() -> {
+            host(manual.flow());
+            hosted().module().dispatch(new OutputFeature.Generate());
+            manual.worker().runNext();
+            assertEquals(List.of("revealOutput()"), shell.requests());
+
+            TabPane tabs = hosted().node("outputTabs");
+            ComboBox<String> bosChoice = hosted().node("bosArtifactChoice");
+            tabs.getSelectionModel().select(hosted().<Tab>node("morphsOutputTab"));
+            tabs.getSelectionModel().select(hosted().<Tab>node("bosOutputTab"));
+            hosted().module().dispatch(new OutputFeature.SelectBosArtifact("Beta"));
+            assertEquals("Beta", bosChoice.getValue());
+
+            // An out-of-band ComboBox drift is untouched by an idempotent context re-render, then resynced by a
+            // rejected dispatch even though neither frame revision nor WorkbenchContext changed.
+            bosChoice.setValue("Missing");
+            assertEquals("Missing", bosChoice.getValue());
+            hosted().renderContext();
+            assertEquals("Missing", bosChoice.getValue());
+            hosted().module().dispatch(new OutputFeature.SelectBosArtifact("Missing"));
+            assertEquals("Beta", bosChoice.getValue());
+
+            hosted().renderContext();
+            omitRedundantSliders = true;
+            feature.refreshGenerationSettings();
+            hosted().renderContext();
+
+            manual.flow().apply(SliderPresetEdits.create("Gamma"));
+            feature.acceptProjectFrame(manual.flow().frame());
+            hosted().renderContext();
+
+            WorkbenchProjectFlow.Update reset = manual.flow().request(WorkbenchProjectFlow.Intent.NEW);
+            feature.acceptProjectFrame(reset.frame(), true);
+            hosted().renderContext();
+            assertEquals(EMPTY_TEXT, hosted().<TextArea>node("templatesOutputText").getText());
+            assertEquals(List.of("revealOutput()"), shell.requests());
+
+            hosted().module().dispatch(new OutputFeature.Generate());
+            manual.worker().runNext();
+            assertEquals(List.of("revealOutput()", "revealOutput()"), shell.requests());
+
+            hosted().renderContext();
+            assertEquals(List.of("revealOutput()", "revealOutput()"), shell.requests());
+        });
+    }
+
+    /**
+     * Mounting an OutputDrawer over an already-populated OutputFeature seeds renderedPublishedGeneration from the
+     * feature so initial render paints the output without spuriously revealing, while a later Generate reveals once.
+     */
+    @Test
+    void mountingOverAlreadyPublishedOutputDoesNotSpuriouslyReveal() throws Exception {
+        ManualFlow manual = manualFlow("Preexisting");
+        Settings settings = fixture().environment().settings();
+        OutputFeature prePopulated = new OutputFeature(manual.flow(),
+                () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
+        prePopulated.dispatch(new OutputFeature.Generate());
+        manual.worker().runNext();
+        assertEquals(1L, prePopulated.frame().publishedGeneration());
+
+        FxTestToolkit.runOnFxThread(() -> {
+            RecordingShellPort localShell = new RecordingShellPort();
+            OutputDrawer.Loaded loaded = OutputDrawer.load(prePopulated, platform, localShell, new Stage());
+            OutputDrawer drawer = loaded.drawer();
+            WorkbenchContext idle = new WorkbenchContext(false, false, true);
+
+            drawer.render(idle);
+
+            TextArea templates = (TextArea) loaded.namespace().get("templatesOutputText");
+            assertTrue(templates.getText().startsWith("Preexisting="));
+            assertTrue(localShell.requests().isEmpty());
+
+            drawer.dispatch(new OutputFeature.Generate());
+            drawer.render(new WorkbenchContext(false, true, true));
+            manual.worker().runNext();
+            drawer.render(idle);
+
+            assertEquals(2L, prePopulated.frame().publishedGeneration());
+            assertEquals(List.of("revealOutput()"), localShell.requests());
+        });
+    }
+
+    /**
+     * OutputDrawer reads only anyJobActive and settingsLiveAvailable from WorkbenchContext, so a subsequent shell
+     * render that flips only projectMutationsBlocked skips repainting unchanged controls.
+     */
+    @Test
+    void renderSkipsRepaintWhenOnlyProjectMutationsBlockedChanges() throws Exception {
+        ManualFlow manual = manualFlow("Context Gate");
+
+        FxTestToolkit.runOnFxThread(() -> {
+            host(manual.flow());
+            OutputDrawer drawer = hosted().module();
+            drawer.dispatch(new OutputFeature.Generate());
+            manual.worker().runNext();
+
+            ComboBox<String> bosChoice = hosted().node("bosArtifactChoice");
+            Button generate = hosted().node("generateOutputButton");
+            drawer.render(new WorkbenchContext(true, false, true));
+            assertEquals("Context Gate", bosChoice.getValue());
+            assertFalse(generate.isDisabled());
+
+            bosChoice.setValue("Drift");
+            drawer.render(new WorkbenchContext(false, false, true));
+            assertEquals("Drift", bosChoice.getValue());
+
+            drawer.render(new WorkbenchContext(false, true, true));
+            assertEquals("Context Gate", bosChoice.getValue());
+            assertTrue(generate.isDisabled());
+
+            drawer.render(new WorkbenchContext(false, false, true));
+            assertFalse(generate.isDisabled());
+
+            drawer.render(new WorkbenchContext(false, false, false));
+            assertTrue(generate.isDisabled());
+        });
+    }
+
+    /**
+     * Inline Generate completion on a direct executor reveals once and invokes revealOutput outside the
+     * renderingOutput guard so UI reactions triggered during reveal are not suppressed.
+     */
+    @Test
+    void inlineGenerateRevealsOnceOutsideRenderingGuard() throws Exception {
+        Settings.Result initialized = fixture().startup();
+        assertTrue(initialized.isSuccessful());
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture().newSession());
+        flow.apply(SliderPresetEdits.create("Inline"));
+
+        FxTestToolkit.runOnFxThread(() -> {
+            host(flow);
+            TabPane tabs = hosted().node("outputTabs");
+            Tab morphsTab = hosted().node("morphsOutputTab");
+            shell.onRevealOutput(() -> tabs.getSelectionModel().select(morphsTab));
+
+            hosted().module().dispatch(new OutputFeature.Generate());
+
+            assertEquals(List.of("revealOutput()"), shell.requests());
+            assertEquals(OutputFeature.Tab.MORPHS, feature.frame().selectedTab());
+            assertFalse(hosted().<Button>node("generateOutputButton").isDisabled());
+            assertFalse(hosted().<Button>node("copyOutputButton").isDisabled());
+            assertFalse(hosted().<Button>node("exportOutputButton").isDisabled());
         });
     }
 

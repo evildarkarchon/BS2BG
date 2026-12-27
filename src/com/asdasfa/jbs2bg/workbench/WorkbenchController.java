@@ -319,8 +319,10 @@ public final class WorkbenchController {
         settingsFeature = new SettingsFeature(settings, environment.settingsStartup(),
                 environment.preferencesDirectory(), environment.migrationPolicy());
         settingsJobs = new SettingsJobRunner(settingsFeature, settings, projectFlow.jobs());
-        outputFeature = new OutputFeature(projectFlow, () -> new OutputFeature.GenerationSettings(
-                settings.snapshot(), settingsFeature.frame().omitRedundantSliders()));
+        outputFeature = new OutputFeature(projectFlow, () -> settingsFeature.frame().liveAvailable()
+                ? Optional.of(new OutputFeature.GenerationSettings(
+                        settings.snapshot(), settingsFeature.frame().omitRedundantSliders()))
+                : Optional.empty());
         stage = Objects.requireNonNull(ownerStage, "ownerStage");
         platform = Objects.requireNonNull(platformAdapter, "platformAdapter");
         pipeline = new DispatchPipeline(feedback, new DispatchPipeline.DialogPort() {
@@ -394,7 +396,6 @@ public final class WorkbenchController {
             jobSubscription.close();
             closeCoordinator.close();
             settingsArea.close();
-            outputDrawer.close();
         });
         renderNavigation(navigationFrame);
         // The first Project frame fans out to every Area.
@@ -488,7 +489,7 @@ public final class WorkbenchController {
                 pipeline, platform, shell, portraits, satellites, stage);
         npcDatabaseArea = npcDatabase.area();
         mountArea(WorkbenchNavigation.Area.NPC_DATABASE, npcDatabase);
-        mountOutputDrawer(OutputDrawer.load(outputFeature, pipeline, platform, shell, stage));
+        mountOutputDrawer(OutputDrawer.load(outputFeature, platform, shell, stage));
     }
 
     /**
@@ -581,7 +582,7 @@ public final class WorkbenchController {
         /** Re-renders Output against its refreshed generation settings. */
         @Override
         public void generationSettingsChanged() {
-            outputDrawer.refreshGenerationSettings();
+            refreshOutputGenerationSettings();
         }
 
         /** Reveals Output through navigation; the automatic reveal carries no focus effect. */
@@ -670,10 +671,11 @@ public final class WorkbenchController {
          */
         @Override
         public void refreshSettings(boolean pair) {
-            if (pair)
+            if (pair) {
                 refreshPublishedSettings();
-            else
-                outputDrawer.refreshGenerationSettings();
+            } else {
+                refreshOutputGenerationSettings();
+            }
         }
 
         /** Runs the Project close lifecycle through the shared Project effect loop. */
@@ -689,13 +691,29 @@ public final class WorkbenchController {
         }
     }
 
-    /** Reprojects every Settings-dependent JavaFX surface after WorkbenchCloseCoordinator refreshed Project flow. */
+    /**
+     * Refreshes Output against live generation settings and renders the drawer against the current context.
+     * Rebuilding {@link #context} first ensures async preference completions (which run before
+     * {@link #renderJobFrame}) paint against the newly settled job-activity state rather than the stale active-job
+     * context.
+     */
+    private void refreshOutputGenerationSettings() {
+        context = buildContext();
+        outputFeature.refreshGenerationSettings();
+        outputDrawer.render(context);
+    }
+
+    /**
+     * Reprojects every Settings-dependent JavaFX surface after WorkbenchCloseCoordinator refreshed Project flow.
+     * Output invalidates before {@link #render(WorkbenchProjectFlow.Frame)} fans out to {@link #renderAreas()} so
+     * OutputDrawer never paints stale pre-invalidation Output before invalidation runs.
+     */
     private void refreshPublishedSettings() {
+        outputFeature.refreshGenerationSettings();
         // Settings-driven derived choices are not a second user Project command and must not create generic Activity.
         render(projectFlow.frame());
         templatesFeature.refreshSettings();
         templatesArea.render(context);
-        outputDrawer.refreshGenerationSettings();
     }
 
     /**

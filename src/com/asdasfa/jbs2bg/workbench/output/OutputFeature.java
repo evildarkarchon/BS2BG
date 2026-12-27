@@ -2,12 +2,9 @@ package com.asdasfa.jbs2bg.workbench.output;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.function.Consumer;
 
 import com.asdasfa.jbs2bg.data.Settings;
 import com.asdasfa.jbs2bg.presentation.BosJsonArtifact;
@@ -18,7 +15,6 @@ import com.asdasfa.jbs2bg.presentation.OutputArtifactPublisher;
 import com.asdasfa.jbs2bg.presentation.ProjectGeneratedOutput;
 import com.asdasfa.jbs2bg.presentation.ProjectOutputFormatter;
 import com.asdasfa.jbs2bg.project.ProjectSnapshot;
-import com.asdasfa.jbs2bg.workbench.WorkbenchFeature;
 import com.asdasfa.jbs2bg.workbench.WorkbenchProjectFlow;
 import com.asdasfa.jbs2bg.workbench.jobs.JobCoordinator;
 
@@ -26,17 +22,16 @@ import com.asdasfa.jbs2bg.workbench.jobs.JobCoordinator;
  * JavaFX-independent Output state machine. It captures one immutable output basis per attempt and publishes
  * generated artifacts only through the application-wide job coordinator's serialized completion lane.
  */
-public final class OutputFeature
-        implements WorkbenchFeature<OutputFeature.Intent, OutputFeature.Update, OutputFeature.Effect> {
+public final class OutputFeature {
     private static final String STALE_MESSAGE = "Project changed—Generate again.";
+    private static final String LIVE_SETTINGS_UNAVAILABLE_MESSAGE =
+            "Live Settings are unavailable; save or reload Settings before generating.";
 
     private final WorkbenchProjectFlow projectFlow;
     private final GenerationSettingsSource generationSettingsSource;
-    private final Consumer<Throwable> observerFailureSink;
-    private final Map<Long, Consumer<Update>> observers = new LinkedHashMap<>();
     private long revision;
+    private long publishedGeneration;
     private long nextGenerationToken = 1;
-    private long nextObserverId = 1;
     private long nextEffectToken = 1;
     private long currentGenerationToken;
     private PendingExport pendingExport;
@@ -48,28 +43,13 @@ public final class OutputFeature
     /**
      * Creates a window-scoped Output feature over the authoritative Project and generation-settings sources.
      *
-     * @param projectFlow authoritative Project publication and central-job path
+     * @param projectFlow              authoritative Project publication and central-job path
      * @param generationSettingsSource immutable settings and command-option capture source
      */
     public OutputFeature(WorkbenchProjectFlow projectFlow, GenerationSettingsSource generationSettingsSource) {
-        this(projectFlow, generationSettingsSource, failure -> {
-            // Production adapters may provide technical diagnostics; the default keeps observers isolated.
-        });
-    }
-
-    /**
-     * Creates an Output feature with an explicit sink for observer/rendering failures.
-     *
-     * @param projectFlow authoritative Project publication and central-job path
-     * @param generationSettingsSource immutable settings and command-option capture source
-     * @param observerFailureSink isolated observer-failure receiver
-     */
-    public OutputFeature(WorkbenchProjectFlow projectFlow, GenerationSettingsSource generationSettingsSource,
-                         Consumer<Throwable> observerFailureSink) {
         this.projectFlow = Objects.requireNonNull(projectFlow, "projectFlow");
         this.generationSettingsSource = Objects.requireNonNull(generationSettingsSource,
                 "generationSettingsSource");
-        this.observerFailureSink = Objects.requireNonNull(observerFailureSink, "observerFailureSink");
         commit(Optional.empty(), Optional.empty(), Freshness.EMPTY, Optional.empty());
     }
 
@@ -79,22 +59,10 @@ public final class OutputFeature
     }
 
     /**
-     * Observes later committed Output updates; one observer failure cannot block state or another adapter.
-     *
-     * @param observer update consumer
-     * @return idempotent subscription handle
-     */
-    public Subscription observe(Consumer<Update> observer) {
-        long id = nextObserverId++;
-        observers.put(id, Objects.requireNonNull(observer, "observer"));
-        return () -> observers.remove(id);
-    }
-
-    /**
      * Reconciles a coherent Project publication and invalidates only when semantic Project content changed.
      *
      * @param projectFrame latest authoritative Project frame
-     * @return accepted Output update with no navigation effect
+     * @return accepted Output update carrying no effect and leaving {@code publishedGeneration} unchanged
      */
     public Update acceptProjectFrame(WorkbenchProjectFlow.Frame projectFrame) {
         return acceptProjectFrame(projectFrame, false);
@@ -106,7 +74,7 @@ public final class OutputFeature
      *
      * @param projectFrame latest authoritative Project frame
      * @param resetOutput  whether New/Open semantics require an unconditional empty Output state
-     * @return accepted Output update with no navigation effect
+     * @return accepted Output update carrying no effect and leaving {@code publishedGeneration} unchanged
      */
     public Update acceptProjectFrame(WorkbenchProjectFlow.Frame projectFrame, boolean resetOutput) {
         Objects.requireNonNull(projectFrame, "projectFrame");
@@ -114,24 +82,28 @@ public final class OutputFeature
             selectedTab = Tab.TEMPLATES;
             selectedBosArtifact = null;
             commit(Optional.empty(), Optional.empty(), Freshness.EMPTY, Optional.empty());
-            return publish(true, Optional.empty());
+            return update(true, Optional.empty());
         }
         if (frame.basis().stream().noneMatch(basis -> !basis.projectSnapshot().getContentVersion()
                 .equals(projectFrame.snapshot().getContentVersion())))
             return update(true, Optional.empty());
         selectedBosArtifact = null;
         commit(Optional.empty(), Optional.empty(), Freshness.INVALIDATED, Optional.empty());
-        return publish(true, Optional.empty());
+        return update(true, Optional.empty());
     }
 
     /** Invalidates accepted artifacts after one output-affecting Settings/options publication. */
     public Update refreshGenerationSettings() {
-        if (frame.basis().stream().noneMatch(basis ->
-                !basis.generationSettings().equals(generationSettingsSource.capture())))
+        Optional<OutputBasis> currentBasis = frame.basis();
+        if (currentBasis.isEmpty())
+            return update(true, Optional.empty());
+        Optional<GenerationSettings> currentSettings = captureGenerationSettings();
+        if (currentSettings.isPresent()
+                && currentBasis.orElseThrow().generationSettings().equals(currentSettings.orElseThrow()))
             return update(true, Optional.empty());
         selectedBosArtifact = null;
         commit(Optional.empty(), Optional.empty(), Freshness.INVALIDATED, Optional.empty());
-        return publish(true, Optional.empty());
+        return update(true, Optional.empty());
     }
 
     /**
@@ -140,7 +112,6 @@ public final class OutputFeature
      * @param intent immutable user task
      * @return whether the task was accepted and the resulting immutable frame
      */
-    @Override
     public Update dispatch(Intent intent) {
         Objects.requireNonNull(intent, "intent");
         return switch (intent) {
@@ -153,33 +124,20 @@ public final class OutputFeature
         };
     }
 
-    /**
-     * No Output intent edits the Project or Settings. Generate and Export submit their own jobs, so the job
-     * coordinator's admission, not the dispatch pipeline's mutation gate, is what refuses them during another job.
-     *
-     * @param intent intent about to be dispatched
-     * @return always false
-     */
-    @Override
-    public boolean isMutation(Intent intent) {
-        Objects.requireNonNull(intent, "intent");
-        return false;
-    }
-
-    /** Captures the selected accepted artifact as a tokenized clipboard effect. */
+    /** Captures the selected accepted artifact as a synchronous clipboard effect. */
     private Update copy() {
         Optional<OutputArtifact> artifact = frame.displayedArtifact();
         if (frame.freshness() != Freshness.FRESH || artifact.isEmpty())
             return update(false, Optional.empty());
         OutputArtifact accepted = artifact.orElseThrow();
-        return update(true, Optional.of(new CopyToClipboard(nextEffectToken++, accepted.getFileName(),
-                accepted.getText())));
+        return update(true, Optional.of(new CopyToClipboard(accepted.getFileName(), accepted.getText())));
     }
 
     /** Captures the complete accepted batch before asking the platform for one destination directory. */
     private Update requestExport() {
+        JobCoordinator.Frame jobFrame = projectFlow.jobs().frame();
         if (frame.freshness() != Freshness.FRESH || frame.generatedOutput().isEmpty()
-                || projectFlow.jobs().frame().active())
+                || jobFrame.active() || jobFrame.shutdownRequested())
             return update(false, Optional.empty());
         long token = nextEffectToken++;
         pendingExport = new PendingExport(token, frame.generatedOutput().orElseThrow(), frame.basis().orElseThrow());
@@ -210,8 +168,9 @@ public final class OutputFeature
     /** Captures the selected accepted BoS artifact before asking the platform for one file destination. */
     private Update requestSelectedExport() {
         Optional<OutputArtifact> artifact = frame.displayedArtifact();
+        JobCoordinator.Frame jobFrame = projectFlow.jobs().frame();
         if (frame.freshness() != Freshness.FRESH || selectedTab != Tab.BOS_JSON || artifact.isEmpty()
-                || projectFlow.jobs().frame().active())
+                || jobFrame.active() || jobFrame.shutdownRequested())
             return update(false, Optional.empty());
         long token = nextEffectToken++;
         OutputArtifact accepted = artifact.orElseThrow();
@@ -275,7 +234,7 @@ public final class OutputFeature
     private Update selectTab(Tab tab) {
         selectedTab = Objects.requireNonNull(tab, "tab");
         commit(frame.generatedOutput(), frame.basis(), frame.freshness(), frame.selectedBosArtifact());
-        return publish(true, Optional.empty());
+        return update(true, Optional.empty());
     }
 
     /** Selects a BoS artifact by case-insensitive Slider Preset identity without retargeting a missing name. */
@@ -290,12 +249,15 @@ public final class OutputFeature
             return update(false, Optional.empty());
         selectedBosArtifact = canonical.orElseThrow();
         commit(frame.generatedOutput(), frame.basis(), frame.freshness(), canonical);
-        return publish(true, Optional.empty());
+        return update(true, Optional.empty());
     }
 
     /** Captures one coherent basis and submits it without queueing behind another application job. */
     private Update generate() {
-        OutputBasis basis = new OutputBasis(projectFlow.frame().snapshot(), generationSettingsSource.capture());
+        Optional<GenerationSettings> generationSettings = captureGenerationSettings();
+        if (generationSettings.isEmpty())
+            return update(false, Optional.empty());
+        OutputBasis basis = new OutputBasis(projectFlow.frame().snapshot(), generationSettings.orElseThrow());
         long generationToken = nextGenerationToken++;
         long previousGenerationToken = currentGenerationToken;
         currentGenerationToken = generationToken;
@@ -344,15 +306,36 @@ public final class OutputFeature
                     : JobCoordinator.Result.completedWithIssues(candidate,
                     unassignedSummary("Output generated", warnings.size()), List.of(), warnings);
         }, (attempt, result) -> acceptCompletion(generationToken, result),
-                Optional.of(this::recaptureGenerationSubmission), this::resolveCompletion);
+                Optional.of(generationRetryFactory()), this::resolveCompletion);
+    }
+
+    /** Requires live Settings to be available before recapturing a linked Generate retry. */
+    private JobCoordinator.RetryFactory<GeneratedCandidate> generationRetryFactory() {
+        return new JobCoordinator.RetryFactory<>() {
+            /** {@inheritDoc} */
+            @Override
+            public JobCoordinator.Submission<GeneratedCandidate> recapture() {
+                return recaptureGenerationSubmission();
+            }
+
+            /** {@inheritDoc} */
+            @Override
+            public Optional<String> unavailableReason() {
+                return captureGenerationSettings().isEmpty()
+                        ? Optional.of(LIVE_SETTINGS_UNAVAILABLE_MESSAGE)
+                        : Optional.empty();
+            }
+        };
     }
 
     /** Recaptures every Project and Settings input for a linked user-requested retry. */
     private JobCoordinator.Submission<GeneratedCandidate> recaptureGenerationSubmission() {
+        GenerationSettings generationSettings = captureGenerationSettings()
+                .orElseThrow(() -> new IllegalStateException(LIVE_SETTINGS_UNAVAILABLE_MESSAGE));
         long generationToken = nextGenerationToken++;
         currentGenerationToken = generationToken;
         return generationSubmission(generationToken,
-                new OutputBasis(projectFlow.frame().snapshot(), generationSettingsSource.capture()));
+                new OutputBasis(projectFlow.frame().snapshot(), generationSettings));
     }
 
     /** Accepts only the latest fresh usable completion, leaving prior accepted artifacts untouched otherwise. */
@@ -368,8 +351,8 @@ public final class OutputFeature
         GeneratedCandidate candidate = value.orElseThrow();
         Optional<String> selected = retainedBosSelection(candidate.output());
         selectedBosArtifact = selected.orElse(null);
+        publishedGeneration++;
         commit(Optional.of(candidate.output()), Optional.of(candidate.basis()), Freshness.FRESH, selected);
-        publish(true, Optional.of(new RevealDrawer(nextEffectToken++)));
     }
 
     /** Creates one retryable central-job request over already accepted, defensively owned Output bytes. */
@@ -535,7 +518,14 @@ public final class OutputFeature
         ProjectSnapshot currentProject = projectFlow.frame().snapshot();
         if (!basis.projectSnapshot().getContentVersion().equals(currentProject.getContentVersion()))
             return false;
-        return basis.generationSettings().equals(generationSettingsSource.capture());
+        return captureGenerationSettings()
+                .map(basis.generationSettings()::equals)
+                .orElse(false);
+    }
+
+    /** Captures current live generation settings, rejecting a null-returning source immediately. */
+    private Optional<GenerationSettings> captureGenerationSettings() {
+        return Objects.requireNonNull(generationSettingsSource.capture(), "generationSettings");
     }
 
     /** Converts one structured BoS validation failure into central Activity evidence. */
@@ -570,26 +560,14 @@ public final class OutputFeature
         return count + (count == 1 ? " diagnostic" : " diagnostics");
     }
 
-    /** Commits one immutable Output frame before any later adapter observes it. */
+    /** Commits one immutable Output frame before any later adapter reads it. */
     private void commit(Optional<ProjectGeneratedOutput> generatedOutput, Optional<OutputBasis> basis,
                         Freshness freshness, Optional<String> bosArtifactSelection) {
-        frame = new Frame(++revision, generatedOutput, basis, freshness, selectedTab, bosArtifactSelection);
+        frame = new Frame(++revision, publishedGeneration, generatedOutput, basis, freshness, selectedTab,
+                bosArtifactSelection);
     }
 
-    /** Notifies every attached adapter after state commit while isolating renderer failures. */
-    private Update publish(boolean accepted, Optional<Effect> effect) {
-        Update update = update(accepted, effect);
-        for (Consumer<Update> observer : List.copyOf(observers.values())) {
-            try {
-                observer.accept(update);
-            } catch (RuntimeException | LinkageError failure) {
-                observerFailureSink.accept(failure);
-            }
-        }
-        return update;
-    }
-
-    /** Creates one immutable update without notifying observers. */
+    /** Creates one immutable update from the latest committed frame. */
     private Update update(boolean accepted, Optional<Effect> effect) {
         return new Update(accepted, frame, effect);
     }
@@ -629,13 +607,17 @@ public final class OutputFeature
     }
 
     /** Latest immutable Output state; absent output is intentionally distinct from empty generated text. */
-    public record Frame(long revision, Optional<ProjectGeneratedOutput> generatedOutput,
+    public record Frame(long revision, long publishedGeneration, Optional<ProjectGeneratedOutput> generatedOutput,
                         Optional<OutputBasis> basis, Freshness freshness, Tab selectedTab,
                         Optional<String> selectedBosArtifact) {
-        /** Requires coherent absent/present output and basis state. */
+        /** Requires coherent absent/present output, basis, and monotonic publication generation state. */
         public Frame {
             if (revision <= 0)
                 throw new IllegalArgumentException("revision must be positive");
+            if (publishedGeneration < 0)
+                throw new IllegalArgumentException("publishedGeneration must not be negative");
+            if (publishedGeneration >= revision)
+                throw new IllegalArgumentException("publishedGeneration must be less than revision");
             Objects.requireNonNull(generatedOutput, "generatedOutput");
             Objects.requireNonNull(basis, "basis");
             Objects.requireNonNull(freshness, "freshness");
@@ -645,6 +627,8 @@ public final class OutputFeature
                 throw new IllegalArgumentException("generated output and basis must be present together");
             if ((freshness == Freshness.FRESH) != generatedOutput.isPresent())
                 throw new IllegalArgumentException("only fresh frames may carry generated output");
+            if (freshness == Freshness.FRESH && publishedGeneration == 0)
+                throw new IllegalArgumentException("fresh frames require a positive publishedGeneration");
             if (selectedBosArtifact.isPresent() && generatedOutput.stream()
                     .flatMap(output -> output.getBosJsonArtifacts().stream())
                     .noneMatch(artifact -> artifact.getSliderPresetName()
@@ -692,8 +676,7 @@ public final class OutputFeature
     }
 
     /** Result of one Output intent. */
-    public record Update(boolean accepted, Frame frame, Optional<Effect> effect)
-            implements WorkbenchFeature.Update<Effect> {
+    public record Update(boolean accepted, Frame frame, Optional<Effect> effect) {
         /** Requires the latest coherent Output frame. */
         public Update {
             Objects.requireNonNull(frame, "frame");
@@ -701,44 +684,16 @@ public final class OutputFeature
         }
     }
 
-    /** Tokenized at-most-once effect emitted only by a freshly accepted Generate result. */
-    public sealed interface Effect permits RevealDrawer, CopyToClipboard, ChooseExportDirectory, ChooseExportFile {
-        /** @return monotonically increasing at-most-once platform-effect identity */
-        long token();
-
-        /** @return semantic effect family used by adapters that do not need the typed payload */
-        EffectKind kind();
-    }
-
-    /** Fresh Generate completion requests the sole accepted Output navigation side effect. */
-    public record RevealDrawer(long token) implements Effect {
-        /** Requires a positive effect identity. */
-        public RevealDrawer {
-            if (token <= 0)
-                throw new IllegalArgumentException("token must be positive");
-        }
-
-        /** {@inheritDoc} */
-        @Override
-        public EffectKind kind() {
-            return EffectKind.REVEAL_DRAWER;
-        }
+    /** Synchronous UI effect returned directly by {@link #dispatch(Intent)}. */
+    public sealed interface Effect permits CopyToClipboard, ChooseExportDirectory, ChooseExportFile {
     }
 
     /** Clipboard effect carrying text decoded from one accepted artifact's owned bytes. */
-    public record CopyToClipboard(long token, String artifactName, String text) implements Effect {
+    public record CopyToClipboard(String artifactName, String text) implements Effect {
         /** Requires complete immutable clipboard context. */
         public CopyToClipboard {
-            if (token <= 0)
-                throw new IllegalArgumentException("token must be positive");
             Objects.requireNonNull(artifactName, "artifactName");
             Objects.requireNonNull(text, "text");
-        }
-
-        /** {@inheritDoc} */
-        @Override
-        public EffectKind kind() {
-            return EffectKind.COPY_TO_CLIPBOARD;
         }
     }
 
@@ -748,12 +703,6 @@ public final class OutputFeature
         public ChooseExportDirectory {
             if (token <= 0)
                 throw new IllegalArgumentException("token must be positive");
-        }
-
-        /** {@inheritDoc} */
-        @Override
-        public EffectKind kind() {
-            return EffectKind.CHOOSE_EXPORT_DIRECTORY;
         }
     }
 
@@ -765,19 +714,13 @@ public final class OutputFeature
                 throw new IllegalArgumentException("token must be positive");
             Objects.requireNonNull(suggestedFileName, "suggestedFileName");
         }
-
-        /** {@inheritDoc} */
-        @Override
-        public EffectKind kind() {
-            return EffectKind.CHOOSE_EXPORT_FILE;
-        }
     }
 
     /** Supplies one detached settings/options value at admission and freshness boundaries. */
     @FunctionalInterface
     public interface GenerationSettingsSource {
-        /** @return current immutable generation settings and options */
-        GenerationSettings capture();
+        /** @return current immutable generation settings and options, or empty when live Settings are unavailable */
+        Optional<GenerationSettings> capture();
     }
 
     /** Task family owned by Output. */
@@ -828,22 +771,6 @@ public final class OutputFeature
         TEMPLATES,
         MORPHS,
         BOS_JSON
-    }
-
-    /** Kernel-owned effect request family produced by Output. */
-    public enum EffectKind {
-        REVEAL_DRAWER,
-        COPY_TO_CLIPBOARD,
-        CHOOSE_EXPORT_DIRECTORY,
-        CHOOSE_EXPORT_FILE
-    }
-
-    /** Idempotent Output observer handle. */
-    @FunctionalInterface
-    public interface Subscription extends AutoCloseable {
-        /** Detaches the observer; repeated calls have no additional effect. */
-        @Override
-        void close();
     }
 
     /** Worker-to-publication value that keeps attempt identity, basis, and output inseparable. */
