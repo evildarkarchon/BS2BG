@@ -16,6 +16,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -464,13 +465,27 @@ public final class OutputArtifactPublisherTest {
 
         /** Defensively owns test bytes just like production artifacts. */
         private TestArtifact {
-            bytes = bytes.clone();
+            Objects.requireNonNull(fileName, "fileName");
+            bytes = Objects.requireNonNull(bytes, "bytes").clone();
         }
 
         /** {@inheritDoc} */
         @Override
         public String getFileName() {
             return fileName;
+        }
+
+        /** {@inheritDoc} */
+        @Override
+        public String getDisplayLabel() {
+            return fileName;
+        }
+
+        /** {@inheritDoc} */
+        @Override
+        public OutputArtifact withFileName(String fileName) {
+            Objects.requireNonNull(fileName, "fileName");
+            return fileName.equals(this.fileName) ? this : new TestArtifact(fileName, bytes);
         }
 
         /** {@inheritDoc} */
@@ -492,6 +507,19 @@ public final class OutputArtifactPublisherTest {
         @Override
         public String getFileName() {
             return fileName;
+        }
+
+        /** {@inheritDoc} */
+        @Override
+        public String getDisplayLabel() {
+            return fileName;
+        }
+
+        /** {@inheritDoc} */
+        @Override
+        public OutputArtifact withFileName(String fileName) {
+            Objects.requireNonNull(fileName, "fileName");
+            return fileName.equals(this.fileName) ? this : new CountingArtifact(fileName, text, byteReads);
         }
 
         /** {@inheritDoc} */

@@ -37,31 +37,35 @@ final class BosJacksonWriterTest {
                 List.of("A/β", "B"), List.of("1.0", "1E7"), List.of("-0", "0.005"));
         byte[] expected = Files.readAllBytes(Path.of("test-resources", "json-oracles", "bos", "canonical.json"));
 
-        Utf8Json written = BosJacksonWriter.write(document);
-        byte[] actual = written.bytes();
+        byte[] actual = BosJacksonWriter.write(document);
 
         assertArrayEquals(expected, actual,
                 () -> new String(actual, StandardCharsets.UTF_8));
         assertFalse(actual.length >= 3 && actual[0] == (byte) 0xEF
                 && actual[1] == (byte) 0xBB && actual[2] == (byte) 0xBF);
         assertFalse(actual[actual.length - 1] == '\n' || actual[actual.length - 1] == '\r');
-        assertEquals(new String(expected, StandardCharsets.UTF_8), written.text());
     }
 
     /**
-     * Covers empty-object spelling and defensive byte ownership at the adapter result seam.
+     * Covers empty-object spelling and defensive byte ownership on BosJsonArtifact construction and getBytes().
      */
     @Test
     void writesTheEmptyDocumentGoldenAndDefensivelyOwnsItsBytes() throws Exception {
         byte[] expected = Files.readAllBytes(Path.of("test-resources", "json-oracles", "bos", "empty.json"));
-        Utf8Json written = BosJacksonWriter.write(new BosJacksonWriter.BosDocument(
+        byte[] written = BosJacksonWriter.write(new BosJacksonWriter.BosDocument(
                 "Empty", List.of(), List.of(), List.of()));
+        assertArrayEquals(expected, written);
 
-        byte[] exposed = written.bytes();
-        exposed[0] = 'x';
+        BosJsonArtifact artifact = new BosJsonArtifact("Empty", "Empty.json", written);
+        written[0] = 'x';
+        byte[] exposed = artifact.getBytes();
+        exposed[0] = 'y';
 
-        assertArrayEquals(expected, written.bytes());
-        assertNotEquals('x', written.bytes()[0]);
+        assertArrayEquals(expected, artifact.getBytes());
+        assertEquals(new String(expected, StandardCharsets.UTF_8), artifact.getText());
+        assertNotEquals('x', artifact.getBytes()[0]);
+        assertNotEquals('y', artifact.getBytes()[0]);
+        assertThrows(NullPointerException.class, () -> new BosJsonArtifact("Empty", "Empty.json", null));
     }
 
     /**

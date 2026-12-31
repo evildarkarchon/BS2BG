@@ -38,10 +38,10 @@ final class BosJacksonWriter {
      * Numeric lexemes are validated before any output is returned.
      *
      * @param document immutable ordered BoS values
-     * @return defensively owned canonical JSON
+     * @return canonical UTF-8 JSON bytes
      * @throws IllegalArgumentException for mismatched lists or unrepresentable numeric lexemes
      */
-    static Utf8Json write(BosDocument document) {
+    static byte[] write(BosDocument document) {
         Objects.requireNonNull(document, "document");
         if (document.sliderNames().size() != document.highValues().size()
                 || document.sliderNames().size() != document.lowValues().size()) {
@@ -81,7 +81,7 @@ final class BosJacksonWriter {
             // The in-memory sink cannot fail; translate Jackson's unchecked stream failure at the adapter boundary.
             throw new IllegalArgumentException("BoS JSON could not be represented.");
         }
-        return new Utf8Json(output.toByteArray());
+        return output.toByteArray();
     }
 
     /**

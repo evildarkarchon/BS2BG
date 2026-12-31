@@ -1,5 +1,6 @@
 package com.asdasfa.jbs2bg.presentation;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
 /**
@@ -8,19 +9,28 @@ import java.util.Objects;
 public final class BosJsonArtifact implements OutputArtifact {
     private final String sliderPresetName;
     private final String fileName;
-    private final Utf8Json json;
+    private final byte[] bytes;
 
     /**
-     * Captures one generated artifact without exposing the generic JSON implementation.
+     * Captures one generated artifact and defensively clones its canonical UTF-8 bytes.
      *
      * @param sliderPresetName source Slider Preset display name
      * @param fileName         mapped JSON filename
-     * @param json             defensively owned canonical JSON
+     * @param bytes            canonical UTF-8 JSON bytes
      */
-    BosJsonArtifact(String sliderPresetName, String fileName, Utf8Json json) {
+    BosJsonArtifact(String sliderPresetName, String fileName, byte[] bytes) {
         this.sliderPresetName = Objects.requireNonNull(sliderPresetName, "sliderPresetName");
         this.fileName = Objects.requireNonNull(fileName, "fileName");
-        this.json = Objects.requireNonNull(json, "json");
+        this.bytes = Objects.requireNonNull(bytes, "bytes").clone();
+    }
+
+    /**
+     * Shares already-owned immutable UTF-8 bytes when retargeting an existing artifact's filename.
+     */
+    private BosJsonArtifact(byte[] ownedBytes, String sliderPresetName, String fileName) {
+        this.sliderPresetName = Objects.requireNonNull(sliderPresetName, "sliderPresetName");
+        this.fileName = Objects.requireNonNull(fileName, "fileName");
+        this.bytes = Objects.requireNonNull(ownedBytes, "ownedBytes");
     }
 
     /**
@@ -31,7 +41,7 @@ public final class BosJsonArtifact implements OutputArtifact {
     }
 
     /**
-     * @return mapped output filename including the {@code .json} extension
+     * @return mapped or retargeted output filename
      */
     @Override
     public String getFileName() {
@@ -39,10 +49,27 @@ public final class BosJsonArtifact implements OutputArtifact {
     }
 
     /**
-     * @return structured source-to-filename mapping for reporting this artifact
+     * Returns the escaped {@code <Slider Preset> -> <fileName>} mapping suitable for Activity and reporting.
+     *
+     * @return escaped source-to-filename display label
      */
-    public BosFileNameMapping getFileNameMapping() {
-        return new BosFileNameMapping(sliderPresetName, fileName);
+    @Override
+    public String getDisplayLabel() {
+        return new BosFileNameMapping(sliderPresetName, fileName).formatForDisplay();
+    }
+
+    /**
+     * Returns an immutable BoS artifact carrying the same owned UTF-8 bytes targeted at {@code fileName}.
+     * Raw Windows leaf validation is intentionally deferred to {@link OutputArtifactPublisher} preflight.
+     *
+     * @param fileName destination filename to target
+     * @return this artifact when {@code fileName} is unchanged, or a retargeted artifact sharing the owned bytes
+     * @throws NullPointerException when {@code fileName} is null
+     */
+    @Override
+    public BosJsonArtifact withFileName(String fileName) {
+        Objects.requireNonNull(fileName, "fileName");
+        return fileName.equals(this.fileName) ? this : new BosJsonArtifact(bytes, sliderPresetName, fileName);
     }
 
     /**
@@ -50,7 +77,7 @@ public final class BosJsonArtifact implements OutputArtifact {
      */
     @Override
     public byte[] getBytes() {
-        return json.bytes();
+        return bytes.clone();
     }
 
     /**
@@ -58,6 +85,6 @@ public final class BosJsonArtifact implements OutputArtifact {
      */
     @Override
     public String getText() {
-        return json.text();
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 }

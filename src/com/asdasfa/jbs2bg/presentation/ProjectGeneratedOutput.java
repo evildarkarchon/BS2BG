@@ -2,9 +2,7 @@ package com.asdasfa.jbs2bg.presentation;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 
 import com.asdasfa.jbs2bg.project.CustomMorphTargetSnapshot;
@@ -17,7 +15,6 @@ public final class ProjectGeneratedOutput {
 
     private final OutputArtifact templatesArtifact;
     private final OutputArtifact morphsArtifact;
-    private final Map<String, String> templateLinesByPresetName;
     private final List<BosJsonArtifact> bosJsonArtifacts;
     private final List<CustomMorphTargetSnapshot> customMorphTargetsWithoutPresets;
     private final List<NpcMorphAssignmentSnapshot> npcMorphAssignmentsWithoutPresets;
@@ -28,23 +25,19 @@ public final class ProjectGeneratedOutput {
      *
      * @param templatesText                     complete templates.ini text
      * @param morphsText                        complete morphs.ini text
-     * @param templateLinesByPresetName         individual template lines in canonical preset order
      * @param bosJsonArtifacts                  canonical BoS JSON artifacts in Slider Preset order
      * @param customMorphTargetsWithoutPresets  unassigned Custom Morph Targets
      * @param npcMorphAssignmentsWithoutPresets unassigned NPC Morph Assignments
      * @throws NullPointerException when any argument is null
      */
     ProjectGeneratedOutput(String templatesText, String morphsText,
-                           Map<String, String> templateLinesByPresetName, List<BosJsonArtifact> bosJsonArtifacts,
+                           List<BosJsonArtifact> bosJsonArtifacts,
                            List<CustomMorphTargetSnapshot> customMorphTargetsWithoutPresets,
                            List<NpcMorphAssignmentSnapshot> npcMorphAssignmentsWithoutPresets) {
         templatesArtifact = new Utf8OutputArtifact("templates.ini",
                 Objects.requireNonNull(templatesText, "templatesText"));
         morphsArtifact = new Utf8OutputArtifact("morphs.ini",
                 Objects.requireNonNull(morphsText, "morphsText"));
-        this.templateLinesByPresetName = Collections.unmodifiableMap(
-                new LinkedHashMap<>(Objects.requireNonNull(templateLinesByPresetName,
-                        "templateLinesByPresetName")));
         this.bosJsonArtifacts = Collections.unmodifiableList(
                 new ArrayList<>(Objects.requireNonNull(bosJsonArtifacts, "bosJsonArtifacts")));
         this.customMorphTargetsWithoutPresets = Collections.unmodifiableList(
@@ -90,13 +83,6 @@ public final class ProjectGeneratedOutput {
         artifacts.add(morphsArtifact);
         artifacts.addAll(bosJsonArtifacts);
         return List.copyOf(artifacts);
-    }
-
-    /**
-     * @return immutable template lines keyed by canonical Slider Preset name
-     */
-    public Map<String, String> getTemplateLinesByPresetName() {
-        return templateLinesByPresetName;
     }
 
     /**

@@ -5,7 +5,6 @@ import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -78,7 +77,6 @@ public final class ProjectOutputFormatter {
                 bosFileNameMappings, bosDiagnostics, settings, progress);
         if (!bosDiagnostics.isEmpty())
             throw new BosOutputException(bosFileNameMappings, bosDiagnostics);
-        Map<String, String> templateLines = new LinkedHashMap<>();
         StringBuilder templatesText = new StringBuilder();
         String newLine = WINDOWS_NEW_LINE;
 
@@ -88,7 +86,6 @@ public final class ProjectOutputFormatter {
             if (templatesText.length() > 0)
                 templatesText.append(newLine);
             templatesText.append(line);
-            templateLines.put(preset.getName(), line);
             progress.completedUnit();
         }
 
@@ -111,7 +108,7 @@ public final class ProjectOutputFormatter {
             progress.completedUnit();
         }
 
-        return new ProjectGeneratedOutput(templatesText.toString(), morphsText.toString(), templateLines,
+        return new ProjectGeneratedOutput(templatesText.toString(), morphsText.toString(),
                 bosJsonArtifacts, customWithoutPresets, npcsWithoutPresets);
     }
 
@@ -166,7 +163,7 @@ public final class ProjectOutputFormatter {
             progress.checkCancellation();
             SliderPresetSnapshot preset = presets.get(index);
             try {
-                Utf8Json json = formatBosJson(preset, settings, progress);
+                byte[] json = formatBosJson(preset, settings, progress);
                 String fileName = mappings.get(index).getFileName().orElse(null);
                 if (fileName != null)
                     artifacts.add(new BosJsonArtifact(preset.getName(), fileName, json));
@@ -199,8 +196,8 @@ public final class ProjectOutputFormatter {
     /**
      * Formats one BoS JSON payload through the repository-owned canonical writer.
      */
-    private static Utf8Json formatBosJson(SliderPresetSnapshot preset, Settings.Snapshot settings,
-                                          GenerationProgress progress) {
+    private static byte[] formatBosJson(SliderPresetSnapshot preset, Settings.Snapshot settings,
+                                        GenerationProgress progress) {
         List<SliderChoiceSnapshot> included = new ArrayList<>();
         for (SliderChoiceSnapshot choice : enabledChoices(preset, progress)) {
             progress.checkCancellation();
