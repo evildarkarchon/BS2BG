@@ -17,7 +17,6 @@ import com.asdasfa.jbs2bg.filtering.FilteredView;
 import com.asdasfa.jbs2bg.filtering.NameIdentity;
 import com.asdasfa.jbs2bg.filtering.ProjectIdentities;
 import com.asdasfa.jbs2bg.filtering.SortKey;
-import com.asdasfa.jbs2bg.filtering.VisibleScopeCommands;
 import com.asdasfa.jbs2bg.filtering.VisibleSet;
 import com.asdasfa.jbs2bg.project.ChangedOutcome;
 import com.asdasfa.jbs2bg.project.CustomMorphTargetEdits;
@@ -27,9 +26,12 @@ import com.asdasfa.jbs2bg.project.FailedOutcome;
 import com.asdasfa.jbs2bg.project.NpcMorphAssignmentEdits;
 import com.asdasfa.jbs2bg.project.NpcMorphAssignmentIdentity;
 import com.asdasfa.jbs2bg.project.NpcMorphAssignmentSnapshot;
+import com.asdasfa.jbs2bg.project.NpcSliderPresetChoice;
 import com.asdasfa.jbs2bg.project.ProjectDiagnostic;
 import com.asdasfa.jbs2bg.project.ProjectDiagnosticCodes;
+import com.asdasfa.jbs2bg.project.ProjectEdit;
 import com.asdasfa.jbs2bg.project.ProjectOutcome;
+import com.asdasfa.jbs2bg.project.ProjectSnapshot;
 import com.asdasfa.jbs2bg.project.RejectedOutcome;
 import com.asdasfa.jbs2bg.project.SliderPresetSnapshot;
 import com.asdasfa.jbs2bg.project.SourceLocation;
@@ -58,8 +60,6 @@ public final class MorphsFeature
     private long nextEffectToken = 1;
     private Frame frame;
     private Effect pendingEffect;
-    private FillEmptyOffer pendingFillEmpty;
-    private VisibleSet<NpcMorphAssignmentSnapshot, NpcMorphAssignmentIdentity> pendingFillScope;
 
     /**
      * Creates the window-scoped Morphs feature from the latest coherent Project publication.
@@ -121,7 +121,7 @@ public final class MorphsFeature
     public Update dispatch(Intent intent) {
         Objects.requireNonNull(intent, "intent");
         // Applying the open Fill Empty offer is the one intent the pending offer admits; it answers that offer.
-        if (pendingEffect != null || (pendingFillEmpty != null && !(intent instanceof ApplyFillEmpty)))
+        if (pendingEffect != null && !(pendingEffect instanceof FillEmpty && intent instanceof ApplyFillEmpty))
             return new Update(false, frame, OutcomeKind.NONE);
         return switch (intent) {
             case Create create -> create(create.name());
@@ -145,7 +145,7 @@ public final class MorphsFeature
             case RequestClearVisible ignored -> requestClearVisible();
             case RequestClearVisibleNpcs ignored -> requestClearVisibleNpcs();
             case RequestFillEmpty ignored -> requestFillEmpty();
-            case ApplyFillEmpty apply -> respondFillEmpty(apply.token(), apply.selectedPresets());
+            case ApplyFillEmpty apply -> applyFillEmpty(apply.token(), apply.selectedPresets());
             case ClearSelection ignored -> clearSelection();
             case DismissDiagnostics ignored -> dismissDiagnostics();
         };
@@ -189,30 +189,28 @@ public final class MorphsFeature
     }
 
     /**
-     * Completes a matching destructive confirmation against the identities captured when the effect was requested.
+     * Completes a matching destructive confirmation against the operands captured when the confirmation was requested.
      *
-     * @param token     pending effect token
+     * @param token     pending confirmation token
      * @param confirmed whether the user accepted the destructive action
-     * @return accepted response, or the unchanged frame for a stale token
+     * @return accepted response, or the unchanged frame for a stale or non-confirmation token
      */
     public Update respond(long token, boolean confirmed) {
-        if (pendingEffect == null || pendingEffect.token() != token)
+        if (!(pendingEffect instanceof Confirm confirm) || confirm.token() != token)
             return new Update(false, frame, OutcomeKind.NONE);
-        Effect effect = pendingEffect;
         pendingEffect = null;
         if (!confirmed)
             return new Update(true, frame, OutcomeKind.NONE);
-        return switch (effect.kind()) {
-            case CONFIRM_CLEAR_VISIBLE -> clearVisible(effect.identities());
-            case CONFIRM_CLEAR_VISIBLE_NPCS -> clearVisibleNpcs(effect.npcIdentities());
-            case CONFIRM_CLEAR_ASSIGNMENTS -> effect.npcIdentities().isEmpty()
-                    ? clearAssignments(effect.identities().getFirst())
-                    : clearNpcAssignments(effect.npcIdentities().getFirst());
-            case CONFIRM_REMOVE -> remove(effect.identities().getFirst());
-            case CONFIRM_REMOVE_NPC -> removeNpc(effect.npcIdentities().getFirst());
-            case CONFIRM_REMOVE_ASSIGNMENT -> effect.npcIdentities().isEmpty()
-                    ? removeAssignedSliderPreset(effect.identities().getFirst(), effect.identities().get(1))
-                    : removeNpcAssignedSliderPreset(effect.npcIdentities().getFirst(), effect.identities().getFirst());
+        return switch (confirm) {
+            case ConfirmRemoveTarget removeTarget -> remove(removeTarget.target());
+            case ConfirmRemoveNpc removeNpc -> removeNpc(ProjectIdentities.npcMorphAssignment(removeNpc.npc()));
+            case ConfirmClearVisibleTargets clearTargets -> clearVisible(clearTargets.targets());
+            case ConfirmClearVisibleNpcs clearNpcs -> clearVisibleNpcs(clearNpcs.npcs());
+            case ConfirmRemoveAssignment removeAssignment ->
+                    reconcileOutcome(projectFlow.apply(removeAssignment.owner()
+                            .removeSliderPreset(removeAssignment.preset().getName())));
+            case ConfirmClearAssignments clearAssignments ->
+                    reconcileOutcome(projectFlow.apply(clearAssignments.owner().clearSliderPresets()));
         };
     }
 
@@ -243,12 +241,9 @@ public final class MorphsFeature
         if (projectFrame.sequence() == frame.projectSequence())
             return new Update(true, frame, OutcomeKind.NONE);
         if (resetSelection) {
-            view.clearSelection();
-            npcView.clearSelection();
-            assignedSelection = Optional.empty();
-            // A new or opened Project invalidates the frozen NPC and Slider Preset offer.
-            pendingFillEmpty = null;
-            pendingFillScope = null;
+            clearOwnerSelection();
+            // A new or opened Project invalidates any pending confirmation or Fill Empty offer.
+            pendingEffect = null;
         }
         reconcile(projectFrame, OutcomeKind.NONE, diagnostics);
         return new Update(true, frame, OutcomeKind.NONE);
@@ -256,33 +251,19 @@ public final class MorphsFeature
 
     /** Selects only a Custom Morph Target present in the latest immutable Project frame. */
     private Update select(NameIdentity identity) {
-        Optional<NameIdentity> previous = view.getSelection();
-        if (!view.select(Objects.requireNonNull(identity, "identity")))
-            return new Update(false, frame, OutcomeKind.NONE);
-        boolean switched = npcView.getSelection().isPresent();
-        npcView.clearSelection();
-        if (switched || !previous.equals(view.getSelection()))
-            assignedSelection = Optional.empty();
-        publish(frame.projectSequence(), OutcomeKind.NONE, frame.diagnostics());
-        return new Update(true, frame, OutcomeKind.NONE);
+        return selectInView(view, npcView, identity);
     }
 
     /**
-     * Applies one accepted flyout choice to the frozen visible NPC set. Every empty NPC draws independently from the
-     * chosen eligible Slider Presets; ProjectSession validates and publishes the resulting edit atomically.
-     *
-     * @param token offer token returned by {@link RequestFillEmpty}
-     * @param selectedPresets selected Slider Preset identities from that offer
-     * @return the Project outcome or a local validation response; stale tokens leave state untouched
+     * Applies one accepted flyout choice to the frozen visible empty NPC identities. Every empty NPC draws
+     * independently from the chosen eligible Slider Presets; ProjectSession validates and publishes the resulting
+     * edit atomically.
      */
-    public Update respondFillEmpty(long token, List<NameIdentity> selectedPresets) {
+    private Update applyFillEmpty(long token, List<NameIdentity> selectedPresets) {
         Objects.requireNonNull(selectedPresets, "selectedPresets");
-        if (pendingFillEmpty == null || pendingFillEmpty.token() != token)
+        if (!(pendingEffect instanceof FillEmpty offer) || offer.token() != token)
             return new Update(false, frame, OutcomeKind.NONE);
-        FillEmptyOffer offer = pendingFillEmpty;
-        VisibleSet<NpcMorphAssignmentSnapshot, NpcMorphAssignmentIdentity> scope = pendingFillScope;
-        pendingFillEmpty = null;
-        pendingFillScope = null;
+        pendingEffect = null;
         if (selectedPresets.isEmpty())
             return fillValidation(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED,
                     "Select at least one Slider Preset to fill empty NPC Morph Assignments.");
@@ -300,35 +281,31 @@ public final class MorphsFeature
                         "The selected Slider Preset is no longer eligible for Fill Empty.");
             canonicalNames.add(eligible.getName());
         }
-        return reconcileOutcome(projectFlow.apply(VisibleScopeCommands.fillEmpty(
-                scope, canonicalNames, random::nextInt)));
+        List<NpcSliderPresetChoice> choices = new ArrayList<>(offer.emptyIdentities().size());
+        for (NpcMorphAssignmentIdentity identity : offer.emptyIdentities()) {
+            choices.add(new NpcSliderPresetChoice(identity,
+                    canonicalNames.get(random.nextInt(canonicalNames.size()))));
+        }
+        return reconcileOutcome(projectFlow.apply(NpcMorphAssignmentEdits.fillEmpty(choices)));
     }
 
     /**
-     * Dismisses a matching Fill Empty offer without publishing a Project edit.
+     * Dismisses a matching Fill Empty offer without publishing a Project edit. Stays direct and non-gated so hiding
+     * the flyout releases the offer token cleanly even while a background job blocks Project mutations.
      *
      * @param token offer token returned by {@link RequestFillEmpty}
-     * @return accepted unchanged response, or a rejected stale-token response
+     * @return accepted unchanged response, or a rejected response for a stale or non-Fill-Empty token
      */
     public Update cancelFillEmpty(long token) {
-        if (pendingFillEmpty == null || pendingFillEmpty.token() != token)
+        if (!(pendingEffect instanceof FillEmpty offer) || offer.token() != token)
             return new Update(false, frame, OutcomeKind.NONE);
-        pendingFillEmpty = null;
-        pendingFillScope = null;
+        pendingEffect = null;
         return new Update(true, frame, OutcomeKind.NONE);
     }
 
     /** Selects one visible NPC by plugin/editor identity and clears the Custom Morph Target selection. */
     private Update selectNpc(NpcMorphAssignmentIdentity identity) {
-        Optional<NpcMorphAssignmentIdentity> previous = npcView.getSelection();
-        if (!npcView.select(Objects.requireNonNull(identity, "identity")))
-            return new Update(false, frame, OutcomeKind.NONE);
-        boolean switched = view.getSelection().isPresent();
-        view.clearSelection();
-        if (switched || !previous.equals(npcView.getSelection()))
-            assignedSelection = Optional.empty();
-        publish(frame.projectSequence(), OutcomeKind.NONE, frame.diagnostics());
-        return new Update(true, frame, OutcomeKind.NONE);
+        return selectInView(npcView, view, identity);
     }
 
     /** Applies case-insensitive contains filtering and permanently drops a hidden selection. */
@@ -363,30 +340,57 @@ public final class MorphsFeature
 
     /** Selects by a timed visible-order prefix; repeated identical characters cycle matching rows. */
     private Update typeAhead(char character) {
-        Optional<NameIdentity> previous = view.getSelection();
-        if (!view.typeAhead(character))
+        return typeAheadInView(view, npcView, character);
+    }
+
+    /** Selects an NPC by timed visible-order display-name prefix, cycling repeated characters. */
+    private Update npcTypeAhead(char character) {
+        return typeAheadInView(npcView, view, character);
+    }
+
+    /** Selects one visible row in {@code activeView}, clearing the opposing catalog and stale preset selection. */
+    private <K> Update selectInView(FilteredView<?, K> activeView, FilteredView<?, ?> opposingView, K identity) {
+        Optional<K> previous = activeView.getSelection();
+        if (!activeView.select(Objects.requireNonNull(identity, "identity")))
             return new Update(false, frame, OutcomeKind.NONE);
-        boolean switched = npcView.getSelection().isPresent();
-        if (switched || !previous.equals(view.getSelection())) {
-            npcView.clearSelection();
+        boolean switched = opposingView.getSelection().isPresent();
+        opposingView.clearSelection();
+        if (switched || !previous.equals(activeView.getSelection()))
+            assignedSelection = Optional.empty();
+        publish(frame.projectSequence(), OutcomeKind.NONE, frame.diagnostics());
+        return new Update(true, frame, OutcomeKind.NONE);
+    }
+
+    /** Advances type-ahead in {@code activeView}, switching the single owner only when the matched row changes. */
+    private <K> Update typeAheadInView(FilteredView<?, K> activeView, FilteredView<?, ?> opposingView,
+                                       char character) {
+        Optional<K> previous = activeView.getSelection();
+        if (!activeView.typeAhead(character))
+            return new Update(false, frame, OutcomeKind.NONE);
+        boolean switched = opposingView.getSelection().isPresent();
+        if (switched || !previous.equals(activeView.getSelection())) {
+            opposingView.clearSelection();
             assignedSelection = Optional.empty();
             publish(frame.projectSequence(), OutcomeKind.NONE, frame.diagnostics());
         }
         return new Update(true, frame, OutcomeKind.NONE);
     }
 
-    /** Selects an NPC by timed visible-order display-name prefix, cycling repeated characters. */
-    private Update npcTypeAhead(char character) {
-        Optional<NpcMorphAssignmentIdentity> previous = npcView.getSelection();
-        if (!npcView.typeAhead(character))
-            return new Update(false, frame, OutcomeKind.NONE);
-        boolean switched = view.getSelection().isPresent();
-        if (switched || !previous.equals(npcView.getSelection())) {
-            view.clearSelection();
-            assignedSelection = Optional.empty();
-            publish(frame.projectSequence(), OutcomeKind.NONE, frame.diagnostics());
-        }
-        return new Update(true, frame, OutcomeKind.NONE);
+    /** Reconciles rows after a creation and switches selection exclusively to the accepted owner identity. */
+    private <K> void selectCreatedOwner(ProjectSnapshot snapshot, FilteredView<?, K> activeView,
+                                        FilteredView<?, ?> opposingView, K requested) {
+        view.setRows(snapshot.getCustomMorphTargets());
+        npcView.setRows(snapshot.getNpcMorphAssignments());
+        opposingView.clearSelection();
+        activeView.select(requested);
+        assignedSelection = Optional.empty();
+    }
+
+    /** Clears both Morphs catalog selections and any assigned Slider Preset selection together. */
+    private void clearOwnerSelection() {
+        view.clearSelection();
+        npcView.clearSelection();
+        assignedSelection = Optional.empty();
     }
 
     /** Captures the exact accepted visible identity set before requesting destructive confirmation. */
@@ -394,8 +398,7 @@ public final class MorphsFeature
         List<NameIdentity> identities = view.visibleSet().getIdentities();
         if (identities.isEmpty())
             return new Update(false, frame, OutcomeKind.NONE);
-        pendingEffect = new Effect(nextEffectToken++, EffectKind.CONFIRM_CLEAR_VISIBLE, identities,
-                List.of(), "Clear Custom Morph Targets", "Remove the visible Custom Morph Targets from the Project?");
+        pendingEffect = new ConfirmClearVisibleTargets(nextEffectToken++, identities);
         publish(frame.projectSequence(), OutcomeKind.NONE, frame.diagnostics());
         return new Update(true, frame, Optional.of(pendingEffect), OutcomeKind.NONE);
     }
@@ -405,9 +408,7 @@ public final class MorphsFeature
         CustomMorphTargetSnapshot target = view.selectedRow().orElse(null);
         if (target == null)
             return new Update(false, frame, OutcomeKind.NONE);
-        NameIdentity identity = NameIdentity.of(target.getName());
-        pendingEffect = new Effect(nextEffectToken++, EffectKind.CONFIRM_REMOVE, List.of(identity),
-                List.of(), "Remove Custom Morph Target", "Remove " + target.getName() + " from the Project?");
+        pendingEffect = new ConfirmRemoveTarget(nextEffectToken++, NameIdentity.of(target.getName()));
         publish(frame.projectSequence(), OutcomeKind.NONE, frame.diagnostics());
         return new Update(true, frame, Optional.of(pendingEffect), OutcomeKind.NONE);
     }
@@ -423,8 +424,7 @@ public final class MorphsFeature
         List<NpcMorphAssignmentIdentity> identities = npcView.visibleSet().getIdentities();
         if (identities.isEmpty())
             return new Update(false, frame, OutcomeKind.NONE);
-        pendingEffect = new Effect(nextEffectToken++, EffectKind.CONFIRM_CLEAR_VISIBLE_NPCS, List.of(), identities,
-                "Clear NPC Morph Assignments", "Remove the visible NPC Morph Assignments from the Project?");
+        pendingEffect = new ConfirmClearVisibleNpcs(nextEffectToken++, identities);
         publish(frame.projectSequence(), OutcomeKind.NONE, frame.diagnostics());
         return new Update(true, frame, Optional.of(pendingEffect), OutcomeKind.NONE);
     }
@@ -443,10 +443,9 @@ public final class MorphsFeature
         if (eligible.isEmpty())
             return fillValidation(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED,
                     "Create a Slider Preset before filling empty NPC Morph Assignments.");
-        pendingFillScope = scope;
-        pendingFillEmpty = new FillEmptyOffer(nextEffectToken++, emptyIdentities, eligible);
+        pendingEffect = new FillEmpty(nextEffectToken++, emptyIdentities, eligible);
         publish(frame.projectSequence(), OutcomeKind.NONE, List.of());
-        return new Update(true, frame, Optional.empty(), Optional.of(pendingFillEmpty), OutcomeKind.NONE);
+        return new Update(true, frame, Optional.of(pendingEffect), OutcomeKind.NONE);
     }
 
     /** Reports a flyout precondition beside the Morphs controls without issuing a Project edit. */
@@ -458,15 +457,12 @@ public final class MorphsFeature
         return new Update(false, frame, OutcomeKind.REJECTED);
     }
 
-    /** Freezes the selected NPC's complete identity before removal confirmation. */
+    /** Freezes the selected NPC snapshot before removal confirmation. */
     private Update requestRemoveNpc() {
         NpcMorphAssignmentSnapshot npc = npcView.selectedRow().orElse(null);
         if (npc == null)
             return new Update(false, frame, OutcomeKind.NONE);
-        NpcMorphAssignmentIdentity identity = ProjectIdentities.npcMorphAssignment(npc);
-        pendingEffect = new Effect(nextEffectToken++, EffectKind.CONFIRM_REMOVE_NPC, List.of(), List.of(identity),
-                "Remove NPC Morph Assignment", "Remove " + npc.getDisplayName() + " ("
-                        + npc.getPluginName() + "/" + npc.getEditorId() + ") from the Project?");
+        pendingEffect = new ConfirmRemoveNpc(nextEffectToken++, npc);
         publish(frame.projectSequence(), OutcomeKind.NONE, frame.diagnostics());
         return new Update(true, frame, Optional.of(pendingEffect), OutcomeKind.NONE);
     }
@@ -478,9 +474,7 @@ public final class MorphsFeature
 
     /** Clears both Morphs catalog selections and the assigned-preset selection without writing Project state. */
     private Update clearSelection() {
-        view.clearSelection();
-        npcView.clearSelection();
-        assignedSelection = Optional.empty();
+        clearOwnerSelection();
         publish(frame.projectSequence(), OutcomeKind.NONE, frame.diagnostics());
         return new Update(true, frame, OutcomeKind.NONE);
     }
@@ -513,11 +507,7 @@ public final class MorphsFeature
         OutcomeKind kind = outcomeKind(outcome);
         if (kind == OutcomeKind.CHANGED || kind == OutcomeKind.UNCHANGED) {
             NameIdentity requested = NameIdentity.of(Objects.requireNonNull(name, "name").trim());
-            view.setRows(outcome.getSnapshot().getCustomMorphTargets());
-            npcView.setRows(outcome.getSnapshot().getNpcMorphAssignments());
-            npcView.clearSelection();
-            view.select(requested);
-            assignedSelection = Optional.empty();
+            selectCreatedOwner(outcome.getSnapshot(), view, npcView, requested);
         }
         publish(projectFlow.frame().sequence(), kind, outcome.getDiagnostics());
         return new Update(kind == OutcomeKind.CHANGED || kind == OutcomeKind.UNCHANGED, frame, kind);
@@ -529,13 +519,9 @@ public final class MorphsFeature
                 create.pluginName(), create.editorId(), create.race(), create.formId()));
         OutcomeKind kind = outcomeKind(outcome);
         if (kind == OutcomeKind.CHANGED || kind == OutcomeKind.UNCHANGED) {
-            view.setRows(outcome.getSnapshot().getCustomMorphTargets());
-            npcView.setRows(outcome.getSnapshot().getNpcMorphAssignments());
             NpcMorphAssignmentIdentity requested = new NpcMorphAssignmentIdentity(create.pluginName().trim(),
                     create.editorId().trim());
-            view.clearSelection();
-            npcView.select(requested);
-            assignedSelection = Optional.empty();
+            selectCreatedOwner(outcome.getSnapshot(), npcView, view, requested);
         }
         publish(projectFlow.frame().sequence(), kind, outcome.getDiagnostics());
         return new Update(kind == OutcomeKind.CHANGED || kind == OutcomeKind.UNCHANGED, frame, kind);
@@ -543,41 +529,30 @@ public final class MorphsFeature
 
     /** Adds one relationship to the selected Custom Morph Target or NPC Morph Assignment. */
     private Update assignSliderPreset(NameIdentity presetIdentity) {
-        CustomMorphTargetSnapshot target = view.selectedRow().orElse(null);
-        NpcMorphAssignmentSnapshot npc = npcView.selectedRow().orElse(null);
-        if (target == null && npc == null)
-            return new Update(false, frame, OutcomeKind.NONE);
         String presetName = Objects.requireNonNull(presetIdentity, "presetIdentity").getName();
-        ProjectOutcome outcome = target != null
-                ? projectFlow.apply(CustomMorphTargetEdits.addSliderPreset(target.getName(), presetName))
-                : projectFlow.apply(NpcMorphAssignmentEdits.addSliderPreset(
-                        ProjectIdentities.npcMorphAssignment(npc), presetName));
-        return reconcileOutcome(outcome);
+        SelectedOwner owner = selectedOwner().orElse(null);
+        if (owner == null)
+            return new Update(false, frame, OutcomeKind.NONE);
+        return reconcileOutcome(projectFlow.apply(owner.addSliderPreset(presetName)));
     }
 
     /** Assigns every Project Slider Preset to the selected Custom Morph Target or NPC Morph Assignment atomically. */
     private Update assignAllSliderPresets() {
-        CustomMorphTargetSnapshot target = view.selectedRow().orElse(null);
-        NpcMorphAssignmentSnapshot npc = npcView.selectedRow().orElse(null);
-        if (target == null && npc == null)
+        SelectedOwner owner = selectedOwner().orElse(null);
+        if (owner == null)
             return new Update(false, frame, OutcomeKind.NONE);
         List<String> presetNames = projectFlow.frame().snapshot().getSliderPresets().stream()
                 .map(SliderPresetSnapshot::getName)
                 .toList();
-        ProjectOutcome outcome = target != null
-                ? projectFlow.apply(CustomMorphTargetEdits.addSliderPresets(target.getName(), presetNames))
-                : projectFlow.apply(NpcMorphAssignmentEdits.addSliderPresets(
-                        ProjectIdentities.npcMorphAssignment(npc), presetNames));
-        return reconcileOutcome(outcome);
+        return reconcileOutcome(projectFlow.apply(owner.addSliderPresets(presetNames)));
     }
 
     /** Selects one relationship only when it remains assigned in the latest immutable frame. */
     private Update selectAssignedSliderPreset(NameIdentity identity) {
         NameIdentity requested = Objects.requireNonNull(identity, "identity");
-        List<SliderPresetSnapshot> assigned = editorFrame().map(EditorFrame::assignedPresets)
-                .orElseGet(() -> npcEditorFrame().map(NpcEditorFrame::assignedPresets).orElse(List.of()));
-        if (assigned.stream()
-                .map(preset -> NameIdentity.of(preset.getName()))
+        List<String> assignedNames = selectedOwner().map(SelectedOwner::sliderPresetNames).orElse(List.of());
+        if (assignedNames.stream()
+                .map(NameIdentity::of)
                 .noneMatch(requested::equals))
             return new Update(false, frame, OutcomeKind.NONE);
         assignedSelection = Optional.of(requested);
@@ -596,68 +571,22 @@ public final class MorphsFeature
 
     /** Captures both relationship endpoints before requesting destructive removal confirmation. */
     private Update requestRemoveAssignedSliderPreset() {
-        CustomMorphTargetSnapshot target = view.selectedRow().orElse(null);
-        NpcMorphAssignmentSnapshot npc = npcView.selectedRow().orElse(null);
-        if ((target == null && npc == null) || assignedSelection.isEmpty())
+        SelectedOwner owner = selectedOwner().orElse(null);
+        if (owner == null || assignedSelection.isEmpty())
             return new Update(false, frame, OutcomeKind.NONE);
-        NameIdentity presetIdentity = assignedSelection.orElseThrow();
-        List<NameIdentity> identities = target != null
-                ? List.of(NameIdentity.of(target.getName()), presetIdentity) : List.of(presetIdentity);
-        List<NpcMorphAssignmentIdentity> npcIdentities = npc == null ? List.of()
-                : List.of(ProjectIdentities.npcMorphAssignment(npc));
-        String owner = target != null ? target.getName() : npc.getDisplayName() + " ("
-                + npc.getPluginName() + "/" + npc.getEditorId() + ")";
-        pendingEffect = new Effect(nextEffectToken++, EffectKind.CONFIRM_REMOVE_ASSIGNMENT,
-                identities, npcIdentities, "Remove Slider Preset relationship",
-                "Remove " + presetIdentity.getName() + " from " + owner + "?");
+        pendingEffect = new ConfirmRemoveAssignment(nextEffectToken++, owner, assignedSelection.orElseThrow());
         publish(frame.projectSequence(), OutcomeKind.NONE, frame.diagnostics());
         return new Update(true, frame, Optional.of(pendingEffect), OutcomeKind.NONE);
     }
 
-    /** Removes one captured relationship through ProjectSession after confirmation. */
-    private Update removeAssignedSliderPreset(NameIdentity targetIdentity, NameIdentity presetIdentity) {
-        ProjectOutcome outcome = projectFlow.apply(CustomMorphTargetEdits.removeSliderPreset(
-                targetIdentity.getName(), presetIdentity.getName()));
-        return reconcileOutcome(outcome);
-    }
-
-    /** Removes a confirmed NPC relationship by the captured plugin/editor and preset identities. */
-    private Update removeNpcAssignedSliderPreset(NpcMorphAssignmentIdentity npcIdentity,
-                                                 NameIdentity presetIdentity) {
-        return reconcileOutcome(projectFlow.apply(NpcMorphAssignmentEdits.removeSliderPreset(
-                npcIdentity, presetIdentity.getName())));
-    }
-
-    /** Captures the selected Custom Morph Target or NPC Morph Assignment identity before confirmation. */
+    /** Captures the selected Custom Morph Target or NPC Morph Assignment before confirmation. */
     private Update requestClearAssignments() {
-        CustomMorphTargetSnapshot target = view.selectedRow().orElse(null);
-        NpcMorphAssignmentSnapshot npc = npcView.selectedRow().orElse(null);
-        if (target == null && npc == null)
+        SelectedOwner owner = selectedOwner().orElse(null);
+        if (owner == null || owner.sliderPresetNames().isEmpty())
             return new Update(false, frame, OutcomeKind.NONE);
-        List<String> names = target != null ? target.getSliderPresetNames() : npc.getSliderPresetNames();
-        if (names.isEmpty())
-            return new Update(false, frame, OutcomeKind.NONE);
-        List<NameIdentity> identities = target == null ? List.of() : List.of(NameIdentity.of(target.getName()));
-        List<NpcMorphAssignmentIdentity> npcIdentities = npc == null ? List.of()
-                : List.of(ProjectIdentities.npcMorphAssignment(npc));
-        String owner = target != null ? target.getName() : npc.getDisplayName() + " ("
-                + npc.getPluginName() + "/" + npc.getEditorId() + ")";
-        pendingEffect = new Effect(nextEffectToken++, EffectKind.CONFIRM_CLEAR_ASSIGNMENTS, identities, npcIdentities,
-                "Clear Slider Presets", "Remove every Slider Preset from " + owner + "?");
+        pendingEffect = new ConfirmClearAssignments(nextEffectToken++, owner);
         publish(frame.projectSequence(), OutcomeKind.NONE, frame.diagnostics());
         return new Update(true, frame, Optional.of(pendingEffect), OutcomeKind.NONE);
-    }
-
-    /** Clears every relationship for the target captured before confirmation. */
-    private Update clearAssignments(NameIdentity targetIdentity) {
-        ProjectOutcome outcome = projectFlow.apply(CustomMorphTargetEdits.clearSliderPresets(
-                targetIdentity.getName()));
-        return reconcileOutcome(outcome);
-    }
-
-    /** Clears every relationship for the captured NPC identity after confirmation. */
-    private Update clearNpcAssignments(NpcMorphAssignmentIdentity npcIdentity) {
-        return reconcileOutcome(projectFlow.apply(NpcMorphAssignmentEdits.clearSliderPresets(npcIdentity)));
     }
 
     /** Reconciles one Project outcome through the common immutable feature-publication path. */
@@ -670,22 +599,20 @@ public final class MorphsFeature
         return new Update(kind == OutcomeKind.CHANGED || kind == OutcomeKind.UNCHANGED, frame, kind);
     }
 
-    /** Builds Custom Morph Target relationship choices from the latest coherent Project snapshot. */
-    private Optional<EditorFrame> editorFrame() {
-        CustomMorphTargetSnapshot target = view.selectedRow().orElse(null);
-        if (target == null)
-            return Optional.empty();
-        RelationshipPresets presets = relationshipPresets(target.getSliderPresetNames());
-        return Optional.of(new EditorFrame(target, presets.assigned(), presets.available(), assignedSelection));
+    /** Resolves the single selected Custom Morph Target or NPC Morph Assignment, if any. */
+    private Optional<SelectedOwner> selectedOwner() {
+        Optional<CustomMorphTargetSnapshot> target = view.selectedRow();
+        if (target.isPresent())
+            return Optional.of(new SelectedOwner.CustomMorphTarget(target.orElseThrow()));
+        return npcView.selectedRow().map(SelectedOwner.NpcMorphAssignment::new);
     }
 
-    /** Builds NPC relationship choices from the latest coherent Project snapshot. */
-    private Optional<NpcEditorFrame> npcEditorFrame() {
-        NpcMorphAssignmentSnapshot npc = npcView.selectedRow().orElse(null);
-        if (npc == null)
-            return Optional.empty();
-        RelationshipPresets presets = relationshipPresets(npc.getSliderPresetNames());
-        return Optional.of(new NpcEditorFrame(npc, presets.assigned(), presets.available(), assignedSelection));
+    /** Builds the shared editor and Slider Preset relationship view from the latest coherent Project snapshot. */
+    private Optional<SelectedEditor> selectedEditor() {
+        return selectedOwner().map(owner -> {
+            RelationshipPresets presets = relationshipPresets(owner.sliderPresetNames());
+            return new SelectedEditor(owner, presets.assigned(), presets.available(), assignedSelection);
+        });
     }
 
     /**
@@ -745,25 +672,35 @@ public final class MorphsFeature
     /** Commits one defensively owned immutable feature frame. */
     private void publish(long projectSequence, OutcomeKind outcomeKind, List<ProjectDiagnostic> diagnostics) {
         reconcileAssignedSelection();
-        frame = new Frame(++revision, projectSequence, view.visibleSet().getRows(), view.getSelection(),
-                view.getTextFilter(), sortOrder, editorFrame(), outcomeKind, diagnostics,
-                npcView.visibleSet().getRows(), npcView.getSelection(), npcView.getTextFilter(), npcSortOrder,
-                npcEditorFrame());
+        frame = new Frame(++revision, projectSequence, view.visibleSet().getRows(),
+                view.getTextFilter(), sortOrder, selectedEditor(), outcomeKind, diagnostics,
+                npcView.visibleSet().getRows(), npcView.getTextFilter(), npcSortOrder);
     }
 
     /** Permanently drops an assigned-preset selection when its owner or relationship is no longer visible. */
     private void reconcileAssignedSelection() {
         if (assignedSelection.isEmpty())
             return;
-        CustomMorphTargetSnapshot target = view.selectedRow().orElse(null);
-        NpcMorphAssignmentSnapshot npc = npcView.selectedRow().orElse(null);
         NameIdentity selected = assignedSelection.orElseThrow();
-        List<String> names = target != null ? target.getSliderPresetNames()
-                : npc != null ? npc.getSliderPresetNames() : List.of();
+        List<String> names = selectedOwner().map(SelectedOwner::sliderPresetNames).orElse(List.of());
         if (names.stream()
                 .map(NameIdentity::of)
                 .noneMatch(selected::equals))
             assignedSelection = Optional.empty();
+    }
+
+    /** Validates that an effect token is strictly positive. */
+    private static void requirePositiveToken(long token) {
+        if (token <= 0)
+            throw new IllegalArgumentException("token must be positive");
+    }
+
+    /** Defensively copies a required non-empty operand list. */
+    private static <T> List<T> requireNonEmptyList(List<T> values, String name) {
+        List<T> copy = List.copyOf(Objects.requireNonNull(values, name));
+        if (copy.isEmpty())
+            throw new IllegalArgumentException(name + " must not be empty");
+        return copy;
     }
 
     /** Maps the closed Project outcome family into presentation state. */
@@ -902,8 +839,7 @@ public final class MorphsFeature
     }
 
     /**
-     * Applies the chosen Slider Presets to the open Fill Empty offer. It has the same effect as
-     * {@link #respondFillEmpty(long, List)} but, as an intent, runs through the gated dispatch pipeline.
+     * Applies the chosen Slider Presets to the open Fill Empty offer through the gated dispatch pipeline.
      *
      * @param token           offer token returned by {@link RequestFillEmpty}
      * @param selectedPresets selected Slider Preset identities from that offer
@@ -980,99 +916,340 @@ public final class MorphsFeature
     }
 
     /**
-     * Tokenized destructive confirmation with frozen logical operands. For shared relationship kinds, an empty
-     * npcIdentities list means the owner is a Custom Morph Target; an NPC removal keeps its preset in identities.
+     * Closed family of tokenized Morphs platform effects realized through {@link com.asdasfa.jbs2bg.workbench.DispatchPipeline}:
+     * destructive {@link Confirm} dialogs and the {@link FillEmpty} flyout offer.
      */
-    public record Effect(long token, EffectKind kind, List<NameIdentity> identities,
-                         List<NpcMorphAssignmentIdentity> npcIdentities, String title, String message) {
-        /** Defensively owns all effect values before the platform adapter runs. */
-        public Effect {
-            kind = Objects.requireNonNull(kind, "kind");
-            identities = List.copyOf(identities);
-            npcIdentities = List.copyOf(npcIdentities);
-            title = Objects.requireNonNull(title, "title");
-            message = Objects.requireNonNull(message, "message");
-        }
+    public sealed interface Effect permits Confirm, FillEmpty {
+        /** @return positive monotonic token matching the pending effect */
+        long token();
     }
 
-    /** Closed family of platform confirmations requested by Morphs. */
-    public enum EffectKind {
-        CONFIRM_CLEAR_VISIBLE,
-        CONFIRM_CLEAR_VISIBLE_NPCS,
-        CONFIRM_CLEAR_ASSIGNMENTS,
-        CONFIRM_REMOVE,
-        CONFIRM_REMOVE_NPC,
-        CONFIRM_REMOVE_ASSIGNMENT
+    /**
+     * Closed family of tokenized destructive confirmations carrying frozen domain operands; the Area owns dialog
+     * wording and Activity phrasing.
+     */
+    public sealed interface Confirm extends Effect permits ConfirmRemoveTarget, ConfirmRemoveNpc,
+            ConfirmClearVisibleTargets, ConfirmClearVisibleNpcs, ConfirmRemoveAssignment, ConfirmClearAssignments {
     }
 
-    /** Immutable render input for the Morphs Area. */
-    public record EditorFrame(CustomMorphTargetSnapshot target, List<SliderPresetSnapshot> assignedPresets,
-                              List<SliderPresetSnapshot> availablePresets,
-                              Optional<NameIdentity> assignedSelection) {
-        /** Defensively owns every relationship list crossing the feature boundary. */
-        public EditorFrame {
+    /**
+     * Destructive confirmation for removing one frozen Custom Morph Target.
+     *
+     * @param token  positive pending effect token
+     * @param target frozen Custom Morph Target identity to remove
+     */
+    public record ConfirmRemoveTarget(long token, NameIdentity target) implements Confirm {
+        /** Requires a positive token and non-null target identity. */
+        public ConfirmRemoveTarget {
+            requirePositiveToken(token);
             Objects.requireNonNull(target, "target");
-            assignedPresets = List.copyOf(assignedPresets);
-            availablePresets = List.copyOf(availablePresets);
-            assignedSelection = Objects.requireNonNull(assignedSelection, "assignedSelection");
         }
     }
 
-    /** Immutable fill offer that binds the flyout to a visible NPC set and eligible Project presets. */
-    public record FillEmptyOffer(long token, List<NpcMorphAssignmentIdentity> emptyIdentities,
-                                 List<SliderPresetSnapshot> eligiblePresets) {
-        /** Owns the offered identity and preset lists independently of later Project publications. */
-        public FillEmptyOffer {
-            if (token <= 0)
-                throw new IllegalArgumentException("token must be positive");
-            emptyIdentities = List.copyOf(emptyIdentities);
-            eligiblePresets = List.copyOf(eligiblePresets);
+    /**
+     * Destructive confirmation for removing one frozen NPC Morph Assignment.
+     *
+     * @param token positive pending effect token
+     * @param npc   frozen NPC Morph Assignment snapshot to remove
+     */
+    public record ConfirmRemoveNpc(long token, NpcMorphAssignmentSnapshot npc) implements Confirm {
+        /** Requires a positive token and non-null NPC snapshot. */
+        public ConfirmRemoveNpc {
+            requirePositiveToken(token);
+            Objects.requireNonNull(npc, "npc");
         }
     }
 
-    /** Immutable NPC metadata and Slider Preset relationship render input. */
-    public record NpcEditorFrame(NpcMorphAssignmentSnapshot npc, List<SliderPresetSnapshot> assignedPresets,
+    /**
+     * Destructive confirmation for clearing one frozen visible Custom Morph Target set.
+     *
+     * @param token   positive pending effect token
+     * @param targets non-empty frozen visible Custom Morph Target identities
+     */
+    public record ConfirmClearVisibleTargets(long token, List<NameIdentity> targets) implements Confirm {
+        /** Requires a positive token and defensively owns a non-empty target identity list. */
+        public ConfirmClearVisibleTargets {
+            requirePositiveToken(token);
+            targets = requireNonEmptyList(targets, "targets");
+        }
+    }
+
+    /**
+     * Destructive confirmation for clearing one frozen visible NPC Morph Assignment set.
+     *
+     * @param token positive pending effect token
+     * @param npcs  non-empty frozen visible NPC Morph Assignment identities
+     */
+    public record ConfirmClearVisibleNpcs(long token, List<NpcMorphAssignmentIdentity> npcs) implements Confirm {
+        /** Requires a positive token and defensively owns a non-empty NPC identity list. */
+        public ConfirmClearVisibleNpcs {
+            requirePositiveToken(token);
+            npcs = requireNonEmptyList(npcs, "npcs");
+        }
+    }
+
+    /**
+     * Destructive confirmation for removing one frozen Slider Preset relationship from a selected owner.
+     *
+     * @param token  positive pending effect token
+     * @param owner  frozen Custom Morph Target or NPC Morph Assignment owner
+     * @param preset frozen Slider Preset identity to remove
+     */
+    public record ConfirmRemoveAssignment(long token, SelectedOwner owner, NameIdentity preset) implements Confirm {
+        /** Requires a positive token and non-null relationship endpoints. */
+        public ConfirmRemoveAssignment {
+            requirePositiveToken(token);
+            Objects.requireNonNull(owner, "owner");
+            Objects.requireNonNull(preset, "preset");
+        }
+    }
+
+    /**
+     * Destructive confirmation for clearing every Slider Preset relationship from one frozen owner.
+     *
+     * @param token positive pending effect token
+     * @param owner frozen Custom Morph Target or NPC Morph Assignment owner
+     */
+    public record ConfirmClearAssignments(long token, SelectedOwner owner) implements Confirm {
+        /** Requires a positive token and non-null owner. */
+        public ConfirmClearAssignments {
+            requirePositiveToken(token);
+            Objects.requireNonNull(owner, "owner");
+        }
+    }
+
+    /**
+     * Immutable Fill Empty offer binding the light-dismiss flyout to frozen visible empty NPC identities and
+     * eligible Project Slider Presets.
+     *
+     * @param token           positive pending effect token
+     * @param emptyIdentities non-empty frozen visible empty NPC Morph Assignment identities
+     * @param eligiblePresets non-empty eligible Project Slider Presets captured when the offer opened
+     */
+    public record FillEmpty(long token, List<NpcMorphAssignmentIdentity> emptyIdentities,
+                            List<SliderPresetSnapshot> eligiblePresets) implements Effect {
+        /** Requires a positive token and defensively owns non-empty identity and preset lists. */
+        public FillEmpty {
+            requirePositiveToken(token);
+            emptyIdentities = requireNonEmptyList(emptyIdentities, "emptyIdentities");
+            eligiblePresets = requireNonEmptyList(eligiblePresets, "eligiblePresets");
+        }
+    }
+
+    /**
+     * Closed union of the two mutually exclusive Morphs owners that can hold Slider Preset relationships.
+     * Snapshot instances do not override {@code equals}, so logical identity comparisons use {@link #identity()}.
+     */
+    public sealed interface SelectedOwner permits SelectedOwner.CustomMorphTarget, SelectedOwner.NpcMorphAssignment {
+        /** @return stable case-insensitive logical identity of this owner */
+        Identity identity();
+
+        /** @return immutable Slider Preset names currently assigned to this owner */
+        List<String> sliderPresetNames();
+
+        /**
+         * Builds the authoritative Project edit that assigns one Slider Preset to this owner.
+         *
+         * @param sliderPresetName Slider Preset name to assign
+         * @return immutable relationship-add edit
+         */
+        ProjectEdit addSliderPreset(String sliderPresetName);
+
+        /**
+         * Builds the authoritative Project edit that assigns every supplied Slider Preset to this owner atomically.
+         *
+         * @param sliderPresetNames Slider Preset names to assign
+         * @return immutable relationship-batch edit
+         */
+        ProjectEdit addSliderPresets(List<String> sliderPresetNames);
+
+        /**
+         * Builds the authoritative Project edit that removes one Slider Preset assignment from this owner.
+         *
+         * @param sliderPresetName Slider Preset name to remove
+         * @return immutable relationship-remove edit
+         */
+        ProjectEdit removeSliderPreset(String sliderPresetName);
+
+        /** @return immutable Project edit that clears every Slider Preset assignment from this owner */
+        ProjectEdit clearSliderPresets();
+
+        /**
+         * Closed, value-equal logical identity union for {@link SelectedOwner} so owner identity comparisons remain
+         * type-safe across snapshot refreshes.
+         */
+        sealed interface Identity permits Identity.CustomMorphTarget, Identity.NpcMorphAssignment {
+            /**
+             * Logical identity of a selected Custom Morph Target.
+             *
+             * @param id case-insensitive Custom Morph Target identity
+             */
+            record CustomMorphTarget(NameIdentity id) implements Identity {
+                /** Rejects a null Custom Morph Target identity. */
+                public CustomMorphTarget {
+                    Objects.requireNonNull(id, "id");
+                }
+            }
+
+            /**
+             * Logical identity of a selected NPC Morph Assignment.
+             *
+             * @param id case-insensitive plugin and editor ID identity
+             */
+            record NpcMorphAssignment(NpcMorphAssignmentIdentity id) implements Identity {
+                /** Rejects a null NPC Morph Assignment identity. */
+                public NpcMorphAssignment {
+                    Objects.requireNonNull(id, "id");
+                }
+            }
+        }
+
+        /** Selected Custom Morph Target owner. */
+        record CustomMorphTarget(CustomMorphTargetSnapshot target) implements SelectedOwner {
+            /** Rejects a null Custom Morph Target snapshot. */
+            public CustomMorphTarget {
+                Objects.requireNonNull(target, "target");
+            }
+
+            /** {@inheritDoc} */
+            @Override
+            public Identity.CustomMorphTarget identity() {
+                return new Identity.CustomMorphTarget(ProjectIdentities.customMorphTarget(target));
+            }
+
+            /** {@inheritDoc} */
+            @Override
+            public List<String> sliderPresetNames() {
+                return target.getSliderPresetNames();
+            }
+
+            /** {@inheritDoc} */
+            @Override
+            public ProjectEdit addSliderPreset(String sliderPresetName) {
+                return CustomMorphTargetEdits.addSliderPreset(target.getName(),
+                        Objects.requireNonNull(sliderPresetName, "sliderPresetName"));
+            }
+
+            /** {@inheritDoc} */
+            @Override
+            public ProjectEdit addSliderPresets(List<String> sliderPresetNames) {
+                return CustomMorphTargetEdits.addSliderPresets(target.getName(),
+                        Objects.requireNonNull(sliderPresetNames, "sliderPresetNames"));
+            }
+
+            /** {@inheritDoc} */
+            @Override
+            public ProjectEdit removeSliderPreset(String sliderPresetName) {
+                return CustomMorphTargetEdits.removeSliderPreset(target.getName(),
+                        Objects.requireNonNull(sliderPresetName, "sliderPresetName"));
+            }
+
+            /** {@inheritDoc} */
+            @Override
+            public ProjectEdit clearSliderPresets() {
+                return CustomMorphTargetEdits.clearSliderPresets(target.getName());
+            }
+        }
+
+        /** Selected NPC Morph Assignment owner. */
+        record NpcMorphAssignment(NpcMorphAssignmentSnapshot npc) implements SelectedOwner {
+            /** Rejects a null NPC Morph Assignment snapshot. */
+            public NpcMorphAssignment {
+                Objects.requireNonNull(npc, "npc");
+            }
+
+            /** {@inheritDoc} */
+            @Override
+            public Identity.NpcMorphAssignment identity() {
+                return new Identity.NpcMorphAssignment(ProjectIdentities.npcMorphAssignment(npc));
+            }
+
+            /** {@inheritDoc} */
+            @Override
+            public List<String> sliderPresetNames() {
+                return npc.getSliderPresetNames();
+            }
+
+            /** {@inheritDoc} */
+            @Override
+            public ProjectEdit addSliderPreset(String sliderPresetName) {
+                return NpcMorphAssignmentEdits.addSliderPreset(identity().id(),
+                        Objects.requireNonNull(sliderPresetName, "sliderPresetName"));
+            }
+
+            /** {@inheritDoc} */
+            @Override
+            public ProjectEdit addSliderPresets(List<String> sliderPresetNames) {
+                return NpcMorphAssignmentEdits.addSliderPresets(identity().id(),
+                        Objects.requireNonNull(sliderPresetNames, "sliderPresetNames"));
+            }
+
+            /** {@inheritDoc} */
+            @Override
+            public ProjectEdit removeSliderPreset(String sliderPresetName) {
+                return NpcMorphAssignmentEdits.removeSliderPreset(identity().id(),
+                        Objects.requireNonNull(sliderPresetName, "sliderPresetName"));
+            }
+
+            /** {@inheritDoc} */
+            @Override
+            public ProjectEdit clearSliderPresets() {
+                return NpcMorphAssignmentEdits.clearSliderPresets(identity().id());
+            }
+        }
+    }
+
+    /** Immutable editor and Slider Preset relationship render input for the single selected Morphs owner. */
+    public record SelectedEditor(SelectedOwner owner, List<SliderPresetSnapshot> assignedPresets,
                                  List<SliderPresetSnapshot> availablePresets,
                                  Optional<NameIdentity> assignedSelection) {
         /** Defensively owns every relationship list crossing the feature boundary. */
-        public NpcEditorFrame {
-            Objects.requireNonNull(npc, "npc");
-            assignedPresets = List.copyOf(assignedPresets);
-            availablePresets = List.copyOf(availablePresets);
-            assignedSelection = Objects.requireNonNull(assignedSelection, "assignedSelection");
+        public SelectedEditor {
+            Objects.requireNonNull(owner, "owner");
+            assignedPresets = List.copyOf(Objects.requireNonNull(assignedPresets, "assignedPresets"));
+            availablePresets = List.copyOf(Objects.requireNonNull(availablePresets, "availablePresets"));
+            Objects.requireNonNull(assignedSelection, "assignedSelection");
         }
     }
 
     /** Immutable render input for the Morphs Area. */
     public record Frame(long revision, long projectSequence, List<CustomMorphTargetSnapshot> visibleTargets,
-                        Optional<NameIdentity> selection, String filterText, SortOrder sortOrder,
-                        Optional<EditorFrame> editor, OutcomeKind outcomeKind,
-                        List<ProjectDiagnostic> diagnostics,
-                        List<NpcMorphAssignmentSnapshot> visibleNpcs,
-                        Optional<NpcMorphAssignmentIdentity> npcSelection, String npcFilterText,
-                        NpcSortOrder npcSortOrder, Optional<NpcEditorFrame> npcEditor) {
+                        String filterText, SortOrder sortOrder, Optional<SelectedEditor> editor,
+                        OutcomeKind outcomeKind, List<ProjectDiagnostic> diagnostics,
+                        List<NpcMorphAssignmentSnapshot> visibleNpcs, String npcFilterText,
+                        NpcSortOrder npcSortOrder) {
         /** Defensively owns all collections and optional values crossing the feature boundary. */
         public Frame {
-            visibleTargets = List.copyOf(visibleTargets);
-            selection = Objects.requireNonNull(selection, "selection");
+            visibleTargets = List.copyOf(Objects.requireNonNull(visibleTargets, "visibleTargets"));
             filterText = Objects.requireNonNull(filterText, "filterText");
             sortOrder = Objects.requireNonNull(sortOrder, "sortOrder");
             editor = Objects.requireNonNull(editor, "editor");
             outcomeKind = Objects.requireNonNull(outcomeKind, "outcomeKind");
-            diagnostics = List.copyOf(diagnostics);
-            visibleNpcs = List.copyOf(visibleNpcs);
-            npcSelection = Objects.requireNonNull(npcSelection, "npcSelection");
+            diagnostics = List.copyOf(Objects.requireNonNull(diagnostics, "diagnostics"));
+            visibleNpcs = List.copyOf(Objects.requireNonNull(visibleNpcs, "visibleNpcs"));
             npcFilterText = Objects.requireNonNull(npcFilterText, "npcFilterText");
             npcSortOrder = Objects.requireNonNull(npcSortOrder, "npcSortOrder");
-            npcEditor = Objects.requireNonNull(npcEditor, "npcEditor");
-            if (selection.isPresent() && npcSelection.isPresent())
-                throw new IllegalArgumentException("Morphs selections must be mutually exclusive");
+        }
+
+        /** @return selected Custom Morph Target identity derived from {@link #editor()} */
+        public Optional<NameIdentity> selection() {
+            return editor.map(SelectedEditor::owner)
+                    .flatMap(owner -> owner instanceof SelectedOwner.CustomMorphTarget target
+                            ? Optional.of(target.identity().id())
+                            : Optional.empty());
+        }
+
+        /** @return selected NPC Morph Assignment identity derived from {@link #editor()} */
+        public Optional<NpcMorphAssignmentIdentity> npcSelection() {
+            return editor.map(SelectedEditor::owner)
+                    .flatMap(owner -> owner instanceof SelectedOwner.NpcMorphAssignment npc
+                            ? Optional.of(npc.identity().id())
+                            : Optional.empty());
         }
     }
 
     /** Result of one serialized feature intent. */
-    public record Update(boolean accepted, Frame frame, Optional<Effect> effect,
-                         Optional<FillEmptyOffer> fillEmptyOffer, OutcomeKind outcomeKind)
+    public record Update(boolean accepted, Frame frame, Optional<Effect> effect, OutcomeKind outcomeKind)
             implements WorkbenchFeature.Update<Effect> {
         /** @return the Project sequence the frame was reconciled against, so the pipeline can refresh chrome */
         @Override
@@ -1088,19 +1265,13 @@ public final class MorphsFeature
 
         /** Creates an update without a platform effect. */
         public Update(boolean accepted, Frame frame, OutcomeKind outcomeKind) {
-            this(accepted, frame, Optional.empty(), Optional.empty(), outcomeKind);
-        }
-
-        /** Creates an update with a destructive confirmation and no fill offer. */
-        public Update(boolean accepted, Frame frame, Optional<Effect> effect, OutcomeKind outcomeKind) {
-            this(accepted, frame, effect, Optional.empty(), outcomeKind);
+            this(accepted, frame, Optional.empty(), outcomeKind);
         }
 
         /** Validates the immutable result payload. */
         public Update {
             Objects.requireNonNull(frame, "frame");
             effect = Objects.requireNonNull(effect, "effect");
-            fillEmptyOffer = Objects.requireNonNull(fillEmptyOffer, "fillEmptyOffer");
             Objects.requireNonNull(outcomeKind, "outcomeKind");
         }
     }

@@ -5,6 +5,7 @@ import java.util.Objects;
 import java.util.Optional;
 
 import com.asdasfa.jbs2bg.filtering.NameIdentity;
+import com.asdasfa.jbs2bg.filtering.ProjectIdentities;
 import com.asdasfa.jbs2bg.presentation.ProjectDiagnosticFormatter;
 import com.asdasfa.jbs2bg.project.CustomMorphTargetSnapshot;
 import com.asdasfa.jbs2bg.project.NpcMorphAssignmentIdentity;
@@ -171,8 +172,7 @@ public final class MorphsArea implements WorkbenchArea {
     private UiaListHelper.RefillingList<CustomMorphTargetSnapshot> customMorphTargetItems;
     private UiaListHelper.RefillingList<NpcMorphAssignmentSnapshot> npcMorphAssignmentItems;
     private UiaListHelper.RefillingList<SliderPresetSnapshot> assignedMorphSliderPresetItems;
-    private Optional<NameIdentity> renderedMorphTargetSelection = Optional.empty();
-    private Optional<NpcMorphAssignmentIdentity> renderedNpcSelection = Optional.empty();
+    private Optional<MorphsFeature.SelectedOwner.Identity> renderedOwnerIdentity = Optional.empty();
     // The shared portrait viewer's thumbnail loader for this inspector; bound once the controls are injected.
     private NpcPortraitViewer.Thumbnail portrait;
 
@@ -357,7 +357,7 @@ public final class MorphsArea implements WorkbenchArea {
      */
     @Override
     public boolean escape() {
-        if (feature.frame().selection().isEmpty() && feature.frame().npcSelection().isEmpty())
+        if (feature.frame().editor().isEmpty())
             return false;
         dispatch(new MorphsFeature.ClearSelection());
         return true;
@@ -422,45 +422,91 @@ public final class MorphsArea implements WorkbenchArea {
     private void dispatch(MorphsFeature.Intent intent) {
         pipeline.dispatch(feature, DispatchPipeline.Callbacks.of(
                 update -> renderMorphs(update.frame()),
-                effect -> DispatchPipeline.Realization.confirmDestructive(effect.title(), effect.message(),
-                        morphsDestructiveAction(effect), accepted -> feature.respond(effect.token(), accepted)),
+                this::realize,
                 this::report), Objects.requireNonNull(intent, "intent"));
     }
 
-    /** Returns the named destructive action a Morphs confirmation offers beside Cancel. */
-    private static WorkbenchFeedback.DialogAction morphsDestructiveAction(MorphsFeature.Effect effect) {
-        return effect.kind() == MorphsFeature.EffectKind.CONFIRM_REMOVE
-                || effect.kind() == MorphsFeature.EffectKind.CONFIRM_REMOVE_NPC
-                || effect.kind() == MorphsFeature.EffectKind.CONFIRM_REMOVE_ASSIGNMENT
-                ? WorkbenchFeedback.DialogAction.REMOVE
-                : WorkbenchFeedback.DialogAction.CLEAR;
+    /**
+     * Realizes every Morphs platform effect uniformly through the dispatch pipeline: destructive confirmations open
+     * their modal round-trip with Area-owned wording, and Fill Empty opens its light-dismiss flyout.
+     */
+    private DispatchPipeline.Realization<MorphsFeature.Update> realize(MorphsFeature.Effect effect) {
+        return switch (Objects.requireNonNull(effect, "effect")) {
+            case MorphsFeature.Confirm confirm -> {
+                ConfirmSpec spec = describeConfirm(confirm);
+                yield DispatchPipeline.Realization.confirmDestructive(
+                        spec.title(), spec.message(), spec.action(),
+                        accepted -> feature.respond(confirm.token(), accepted));
+            }
+            case MorphsFeature.FillEmpty fillEmpty -> {
+                showFillEmptyFlyout(fillEmpty);
+                yield DispatchPipeline.Realization.done();
+            }
+        };
+    }
+
+    /** Maps every Morphs confirmation to its dialog title, consequence message, destructive action, and Activity name. */
+    private static ConfirmSpec describeConfirm(MorphsFeature.Confirm confirm) {
+        return switch (confirm) {
+            case MorphsFeature.ConfirmRemoveTarget remove -> new ConfirmSpec(
+                    "Remove Custom Morph Target",
+                    "Remove " + remove.target().getName() + " from the Project?",
+                    WorkbenchFeedback.DialogAction.REMOVE,
+                    "Remove Custom Morph Target");
+            case MorphsFeature.ConfirmRemoveNpc remove -> new ConfirmSpec(
+                    "Remove NPC Morph Assignment",
+                    "Remove " + npcLabel(remove.npc()) + " from the Project?",
+                    WorkbenchFeedback.DialogAction.REMOVE,
+                    "Remove NPC Morph Assignment");
+            case MorphsFeature.ConfirmClearVisibleTargets ignored -> new ConfirmSpec(
+                    "Clear Custom Morph Targets",
+                    "Remove the visible Custom Morph Targets from the Project?",
+                    WorkbenchFeedback.DialogAction.CLEAR,
+                    "Clear visible Custom Morph Targets");
+            case MorphsFeature.ConfirmClearVisibleNpcs ignored -> new ConfirmSpec(
+                    "Clear NPC Morph Assignments",
+                    "Remove the visible NPC Morph Assignments from the Project?",
+                    WorkbenchFeedback.DialogAction.CLEAR,
+                    "Clear visible NPC Morph Assignments");
+            case MorphsFeature.ConfirmRemoveAssignment remove -> new ConfirmSpec(
+                    "Remove Slider Preset relationship",
+                    "Remove " + remove.preset().getName() + " from " + ownerLabel(remove.owner()) + "?",
+                    WorkbenchFeedback.DialogAction.REMOVE,
+                    "Remove Slider Preset assignment");
+            case MorphsFeature.ConfirmClearAssignments clear -> new ConfirmSpec(
+                    "Clear Slider Presets",
+                    "Remove every Slider Preset from " + ownerLabel(clear.owner()) + "?",
+                    WorkbenchFeedback.DialogAction.CLEAR,
+                    "Clear Slider Preset assignments");
+        };
+    }
+
+    /** Formats a selected Custom Morph Target or NPC Morph Assignment for confirmation wording. */
+    private static String ownerLabel(MorphsFeature.SelectedOwner owner) {
+        return switch (owner) {
+            case MorphsFeature.SelectedOwner.CustomMorphTarget(var target) -> target.getName();
+            case MorphsFeature.SelectedOwner.NpcMorphAssignment(var npc) -> npcLabel(npc);
+        };
+    }
+
+    /** Formats one NPC Morph Assignment with its complete disambiguating plugin and editor ID. */
+    private static String npcLabel(NpcMorphAssignmentSnapshot npc) {
+        return npc.getDisplayName() + " (" + npc.getPluginName() + "/" + npc.getEditorId() + ")";
     }
 
     /**
-     * Maps one settled Morphs dispatch to feedback: a confirmed destructive edit is recorded in Activity, a Fill
-     * Empty offer opens its flyout, the outcome is routed to its tier, and successful creation clears its inputs.
-     * After a confirmation the response, not the request, is reported, so a rejected or failed response stays
-     * visible.
+     * Maps one settled Morphs dispatch to feedback: a confirmed destructive edit is recorded in Activity, the outcome
+     * is routed to its tier, and successful creation clears its inputs. After a confirmation the response, not the
+     * request, is reported, so a rejected or failed response stays visible.
      */
     private void report(DispatchPipeline.Outcome<MorphsFeature.Intent, MorphsFeature.Update> outcome) {
         MorphsFeature.Intent intent = outcome.intent();
         MorphsFeature.Update update = outcome.settled();
         if (outcome.answer().isPresent()) {
-            MorphsFeature.Effect effect = outcome.update().effect().orElseThrow();
-            if (outcome.answer().orElseThrow() == morphsDestructiveAction(effect)) {
-                String operation = switch (effect.kind()) {
-                    case CONFIRM_REMOVE -> "Remove Custom Morph Target";
-                    case CONFIRM_REMOVE_NPC -> "Remove NPC Morph Assignment";
-                    case CONFIRM_REMOVE_ASSIGNMENT -> "Remove Slider Preset assignment";
-                    case CONFIRM_CLEAR_VISIBLE -> "Clear visible Custom Morph Targets";
-                    case CONFIRM_CLEAR_VISIBLE_NPCS -> "Clear visible NPC Morph Assignments";
-                    case CONFIRM_CLEAR_ASSIGNMENTS -> "Clear Slider Preset assignments";
-                };
-                publishMorphsMutation(operation, update, true);
-            }
+            ConfirmSpec spec = describeConfirm((MorphsFeature.Confirm) outcome.update().effect().orElseThrow());
+            if (outcome.answer().orElseThrow() == spec.action())
+                publishMorphsMutation(spec.operation(), update, true);
         }
-        if (update.fillEmptyOffer().isPresent())
-            showFillEmptyFlyout(update.fillEmptyOffer().orElseThrow());
         publishMorphsOutcome(intent, update);
         if (intent instanceof MorphsFeature.Create && update.accepted()
                 && update.outcomeKind() == MorphsFeature.OutcomeKind.CHANGED)
@@ -501,14 +547,12 @@ public final class MorphsArea implements WorkbenchArea {
             case MorphsFeature.CreateNpc ignored -> "Create NPC Morph Assignment";
             case MorphsFeature.AssignSliderPreset ignored -> "Assign Slider Preset";
             case MorphsFeature.AssignAllSliderPresets ignored -> "Assign all Slider Presets";
-            case MorphsFeature.RequestFillEmpty ignored -> "Fill Empty NPC Morph Assignments";
             case MorphsFeature.ApplyFillEmpty ignored -> "Fill Empty NPC Morph Assignments";
             default -> null;
         };
         if (operation != null && (update.outcomeKind() == MorphsFeature.OutcomeKind.CHANGED
                 || update.outcomeKind() == MorphsFeature.OutcomeKind.UNCHANGED))
             publishMorphsMutation(operation, update, intent instanceof MorphsFeature.AssignAllSliderPresets
-                    || intent instanceof MorphsFeature.RequestFillEmpty
                     || intent instanceof MorphsFeature.ApplyFillEmpty);
     }
 
@@ -560,7 +604,7 @@ public final class MorphsArea implements WorkbenchArea {
      *
      * @param offer immutable NPC identities and eligible Project Slider Presets captured by MorphsFeature
      */
-    private void showFillEmptyFlyout(MorphsFeature.FillEmptyOffer offer) {
+    private void showFillEmptyFlyout(MorphsFeature.FillEmpty offer) {
         Popup popup = new Popup();
         popup.setAutoHide(true);
         popup.setHideOnEscape(true);
@@ -777,9 +821,13 @@ public final class MorphsArea implements WorkbenchArea {
     private void renderMorphs(MorphsFeature.Frame frame) {
         renderingMorphs = true;
         try {
-            if (!renderedMorphTargetSelection.equals(frame.selection())
-                    || !renderedNpcSelection.equals(frame.npcSelection())) {
-                // A pending available-preset choice belongs to its former target and must not carry to another.
+            Optional<MorphsFeature.SelectedEditor> selectedEditor = frame.editor();
+            Optional<MorphsFeature.SelectedOwner.Identity> currentOwnerIdentity =
+                    selectedEditor.map(editor -> editor.owner().identity());
+            Optional<NameIdentity> targetSelection = frame.selection();
+            Optional<NpcMorphAssignmentIdentity> npcSelection = frame.npcSelection();
+            if (!renderedOwnerIdentity.equals(currentOwnerIdentity)) {
+                // A pending available-preset choice belongs to its former owner and must not carry to another.
                 availableMorphSliderPreset.setValue(null);
             }
             customMorphTargetFilter.setText(frame.filterText());
@@ -788,10 +836,10 @@ public final class MorphsArea implements WorkbenchArea {
             npcMorphAssignmentFilter.setText(frame.npcFilterText());
             npcMorphAssignmentSort.setValue(frame.npcSortOrder());
             npcMorphAssignmentItems.reconcile(frame.visibleNpcs());
-            UiaListHelper.reconcileSelection(customMorphTargetList, frame.selection(),
-                    target -> NameIdentity.of(target.getName()));
-            UiaListHelper.reconcileSelection(npcMorphAssignmentList, frame.npcSelection(),
-                    npc -> new NpcMorphAssignmentIdentity(npc.getPluginName(), npc.getEditorId()));
+            UiaListHelper.reconcileSelection(customMorphTargetList, targetSelection,
+                    ProjectIdentities::customMorphTarget);
+            UiaListHelper.reconcileSelection(npcMorphAssignmentList, npcSelection,
+                    ProjectIdentities::npcMorphAssignment);
 
             boolean validationVisible = !frame.diagnostics().isEmpty();
             morphsInfoBar.setManaged(validationVisible);
@@ -806,10 +854,10 @@ public final class MorphsArea implements WorkbenchArea {
                 SeverityStyle.apply(morphsInfoBar, severity);
             }
 
-            boolean selected = frame.editor().isPresent();
-            boolean npcSelected = frame.npcEditor().isPresent();
+            boolean targetSelected = targetSelection.isPresent();
+            boolean npcSelected = npcSelection.isPresent();
             createCustomMorphTargetButton.setDisable(context.projectMutationsBlocked());
-            removeCustomMorphTargetButton.setDisable(context.projectMutationsBlocked() || !selected);
+            removeCustomMorphTargetButton.setDisable(context.projectMutationsBlocked() || !targetSelected);
             clearCustomMorphTargetsButton.setDisable(context.projectMutationsBlocked()
                     || frame.visibleTargets().isEmpty());
             createNpcMorphAssignmentButton.setDisable(context.projectMutationsBlocked());
@@ -829,11 +877,14 @@ public final class MorphsArea implements WorkbenchArea {
             npcRaceText.setVisible(npcSelected);
             npcFormIdText.setManaged(npcSelected);
             npcFormIdText.setVisible(npcSelected);
-            List<SliderPresetSnapshot> assignedPresets = List.of();
-            List<SliderPresetSnapshot> availablePresets = List.of();
-            Optional<NameIdentity> assignedPresetSelection = Optional.empty();
-            NpcMorphAssignmentSnapshot portraitNpc = null;
-            if (!selected && !npcSelected) {
+
+            List<SliderPresetSnapshot> assignedPresets = selectedEditor
+                    .map(MorphsFeature.SelectedEditor::assignedPresets).orElse(List.of());
+            List<SliderPresetSnapshot> availablePresets = selectedEditor
+                    .map(MorphsFeature.SelectedEditor::availablePresets).orElse(List.of());
+            Optional<NameIdentity> assignedPresetSelection = selectedEditor
+                    .flatMap(MorphsFeature.SelectedEditor::assignedSelection);
+            if (selectedEditor.isEmpty()) {
                 morphTargetEditorFocusTarget.setText("No Morphs selection");
                 morphTargetEditorFocusTarget.setAccessibleText("Morphs editor: no selection");
                 morphTargetConditionText.setText("Select a Custom Morph Target or NPC Morph Assignment to inspect it.");
@@ -850,37 +901,33 @@ public final class MorphsArea implements WorkbenchArea {
                 npcIdentityText.setText("");
                 npcRaceText.setText("");
                 npcFormIdText.setText("");
-            } else if (selected) {
-                MorphsFeature.EditorFrame editor = frame.editor().orElseThrow();
-                CustomMorphTargetSnapshot target = editor.target();
-                morphTargetEditorFocusTarget.setText(target.getName());
-                morphTargetEditorFocusTarget.setAccessibleText("Custom Morph Target editor: " + target.getName());
-                morphTargetConditionText.setText("BodyGen condition: " + target.getName());
-                morphTargetConditionText.setAccessibleText("BodyGen condition: " + target.getName());
-                morphTargetSelectionText.setText("Selected: " + target.getName());
-                morphTargetSelectionText.setAccessibleText("Selected Custom Morph Target " + target.getName());
-                assignedPresets = editor.assignedPresets();
-                availablePresets = editor.availablePresets();
-                assignedPresetSelection = editor.assignedSelection();
+                renderNpcPortrait(null);
             } else {
-                MorphsFeature.NpcEditorFrame editor = frame.npcEditor().orElseThrow();
-                NpcMorphAssignmentSnapshot npc = editor.npc();
-                portraitNpc = npc;
-                morphTargetEditorFocusTarget.setText(npc.getDisplayName());
-                morphTargetEditorFocusTarget.setAccessibleText(
-                        "NPC Morph Assignment editor: " + npc.getDisplayName());
-                npcIdentityText.setText("Plugin: " + npc.getPluginName() + "; Editor ID: " + npc.getEditorId());
-                npcRaceText.setText("Race: " + npc.getRace());
-                npcFormIdText.setText("Form ID: " + npc.getFormId());
-                morphTargetSelectionText.setText("Selected NPC: " + npc.getDisplayName());
-                morphTargetSelectionText.setAccessibleText("Selected NPC Morph Assignment " + npc.getDisplayName()
-                        + ", plugin " + npc.getPluginName() + ", editor ID " + npc.getEditorId());
-                assignedPresets = editor.assignedPresets();
-                availablePresets = editor.availablePresets();
-                assignedPresetSelection = editor.assignedSelection();
-            }
-            renderNpcPortrait(portraitNpc);
-            if (selected || npcSelected) {
+                switch (selectedEditor.orElseThrow().owner()) {
+                    case MorphsFeature.SelectedOwner.CustomMorphTarget(var target) -> {
+                        morphTargetEditorFocusTarget.setText(target.getName());
+                        morphTargetEditorFocusTarget.setAccessibleText(
+                                "Custom Morph Target editor: " + target.getName());
+                        morphTargetConditionText.setText("BodyGen condition: " + target.getName());
+                        morphTargetConditionText.setAccessibleText("BodyGen condition: " + target.getName());
+                        morphTargetSelectionText.setText("Selected: " + target.getName());
+                        morphTargetSelectionText.setAccessibleText("Selected Custom Morph Target " + target.getName());
+                        renderNpcPortrait(null);
+                    }
+                    case MorphsFeature.SelectedOwner.NpcMorphAssignment(var npc) -> {
+                        morphTargetEditorFocusTarget.setText(npc.getDisplayName());
+                        morphTargetEditorFocusTarget.setAccessibleText(
+                                "NPC Morph Assignment editor: " + npc.getDisplayName());
+                        npcIdentityText.setText("Plugin: " + npc.getPluginName() + "; Editor ID: " + npc.getEditorId());
+                        npcRaceText.setText("Race: " + npc.getRace());
+                        npcFormIdText.setText("Form ID: " + npc.getFormId());
+                        morphTargetSelectionText.setText("Selected NPC: " + npc.getDisplayName());
+                        morphTargetSelectionText.setAccessibleText("Selected NPC Morph Assignment "
+                                + npc.getDisplayName() + ", plugin " + npc.getPluginName()
+                                + ", editor ID " + npc.getEditorId());
+                        renderNpcPortrait(npc);
+                    }
+                }
                 int count = assignedPresets.size();
                 String assignmentCount = count + (count == 1
                         ? " assigned Slider Preset" : " assigned Slider Presets");
@@ -892,12 +939,18 @@ public final class MorphsArea implements WorkbenchArea {
             }
             assignedMorphSliderPresetItems.reconcile(assignedPresets);
             UiaListHelper.reconcileSelection(assignedMorphSliderPresetList, assignedPresetSelection,
-                    preset -> NameIdentity.of(preset.getName()));
+                    ProjectIdentities::sliderPreset);
             SliderPresetSnapshot availableSelection = availableMorphSliderPreset.getValue();
             UiaListHelper.setAllIfChanged(availableMorphSliderPreset.getItems(), availablePresets);
-            if (availableSelection == null || availablePresets.stream()
-                    .noneMatch(preset -> preset.getName().equalsIgnoreCase(availableSelection.getName())))
+            Optional<SliderPresetSnapshot> retainedAvailable = availableSelection == null
+                    ? Optional.empty()
+                    : availablePresets.stream()
+                            .filter(preset -> preset.getName().equalsIgnoreCase(availableSelection.getName()))
+                            .findFirst();
+            if (retainedAvailable.isEmpty())
                 availableMorphSliderPreset.setValue(null);
+            else if (availableMorphSliderPreset.getValue() != retainedAvailable.orElseThrow())
+                availableMorphSliderPreset.setValue(retainedAvailable.orElseThrow());
             boolean assignedSelected = assignedPresetSelection.isPresent();
             boolean hasAssignments = !assignedPresets.isEmpty();
             boolean hasAvailable = !availablePresets.isEmpty();
@@ -907,8 +960,7 @@ public final class MorphsArea implements WorkbenchArea {
             assignAllMorphSliderPresetsButton.setDisable(context.projectMutationsBlocked() || !hasAvailable);
             removeMorphSliderPresetButton.setDisable(context.projectMutationsBlocked() || !assignedSelected);
             clearMorphSliderPresetsButton.setDisable(context.projectMutationsBlocked() || !hasAssignments);
-            renderedMorphTargetSelection = frame.selection();
-            renderedNpcSelection = frame.npcSelection();
+            renderedOwnerIdentity = currentOwnerIdentity;
         } finally {
             renderingMorphs = false;
         }
@@ -966,6 +1018,10 @@ public final class MorphsArea implements WorkbenchArea {
     private void adoptNpcMorphAssignmentList(ListView<NpcMorphAssignmentSnapshot> replacement) {
         npcMorphAssignmentList = replacement;
         configureNpcMorphAssignmentList();
+    }
+
+    /** Area-owned confirmation dialog wording, destructive action, and durable Activity operation name. */
+    private record ConfirmSpec(String title, String message, WorkbenchFeedback.DialogAction action, String operation) {
     }
 
     /** Renders one Slider Preset relationship endpoint by its canonical Project display name. */
