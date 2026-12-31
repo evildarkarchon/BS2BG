@@ -491,23 +491,199 @@ class ProjectSessionTest {
     }
 
     /**
-     * Verifies that the single edit entry rejects unknown data requests without
-     * changing or hiding the latest Project snapshot.
+     * Verifies that one sealed edit family interface is package-private and permits
+     * exactly the expected set of package-private Java records.
+     */
+    private static void assertSealedRecordFamily(Class<?> family, Set<Class<?>> expectedRecords) {
+        assertTrue(family.isInterface(), family.getSimpleName() + " must be an interface");
+        assertFalse(Modifier.isPublic(family.getModifiers()), family.getSimpleName() + " must stay package-private");
+        assertTrue(family.isSealed(), family.getSimpleName() + " must be sealed");
+        assertEquals(expectedRecords, Set.of(family.getPermittedSubclasses()));
+        for (Class<?> payload : expectedRecords) {
+            assertTrue(payload.isRecord(), payload.getSimpleName() + " must be a record");
+            assertFalse(Modifier.isPublic(payload.getModifiers()),
+                    payload.getSimpleName() + " must stay package-private");
+        }
+    }
+
+    /**
+     * Verifies that ProjectEdit is publicly sealed over its three package-private
+     * sealed edit families so unknown edit types are unrepresentable at compile time.
      */
     @Test
-    void applyRejectsAnUnsupportedProjectEditWithTheLatestSnapshot() {
+    void projectEditIsSealedOverItsThreeEditFamilies() {
+        assertTrue(ProjectEdit.class.isSealed());
+        Set<Class<?>> expectedFamilies = Set.of(
+                SliderPresetEdits.SliderPresetEdit.class,
+                CustomMorphTargetEdits.CustomMorphTargetEdit.class,
+                NpcMorphAssignmentEdits.NpcMorphAssignmentEdit.class);
+        assertEquals(expectedFamilies, Set.of(ProjectEdit.class.getPermittedSubclasses()));
+        assertSealedRecordFamily(SliderPresetEdits.SliderPresetEdit.class, Set.of(
+                SliderPresetEdits.Create.class,
+                SliderPresetEdits.Duplicate.class,
+                SliderPresetEdits.Update.class,
+                SliderPresetEdits.Rename.class,
+                SliderPresetEdits.Delete.class,
+                SliderPresetEdits.DeleteAll.class,
+                SliderPresetEdits.SetUunp.class,
+                SliderPresetEdits.SetSliderChoice.class));
+        assertSealedRecordFamily(CustomMorphTargetEdits.CustomMorphTargetEdit.class, Set.of(
+                CustomMorphTargetEdits.Create.class,
+                CustomMorphTargetEdits.AddSliderPreset.class,
+                CustomMorphTargetEdits.AddSliderPresets.class,
+                CustomMorphTargetEdits.RemoveSliderPreset.class,
+                CustomMorphTargetEdits.ClearSliderPresets.class,
+                CustomMorphTargetEdits.Delete.class,
+                CustomMorphTargetEdits.DeleteAll.class));
+        assertSealedRecordFamily(NpcMorphAssignmentEdits.NpcMorphAssignmentEdit.class, Set.of(
+                NpcMorphAssignmentEdits.Create.class,
+                NpcMorphAssignmentEdits.AddNpc.class,
+                NpcMorphAssignmentEdits.AddSliderPreset.class,
+                NpcMorphAssignmentEdits.AddSliderPresets.class,
+                NpcMorphAssignmentEdits.RemoveSliderPreset.class,
+                NpcMorphAssignmentEdits.ClearSliderPresets.class,
+                NpcMorphAssignmentEdits.RemoveNpc.class,
+                NpcMorphAssignmentEdits.RemoveNpcs.class,
+                NpcMorphAssignmentEdits.FillEmpty.class));
+    }
+
+    /**
+     * Verifies that list-bearing edit records defensively copy caller-owned lists,
+     * reject null list elements at factory time, and defer null lists to session validation.
+     */
+    @Test
+    void listBearingEditRecordsDefensivelyCopyAndPreserveNullListValidation() {
+        ProjectSession session = ProjectSessions.create(emptySettings());
+        session.newProject();
+        session.apply(SliderPresetEdits.create("Alpha"));
+        session.apply(SliderPresetEdits.create("Beta"));
+
+        // CustomMorphTargetEdits.create(name, sliderPresetNames)
+        ProjectSnapshot beforeTargetCreate = session.getSnapshot();
+        List<String> createTargetPresets = new ArrayList<>(List.of("Alpha"));
+        ProjectEdit createTarget = CustomMorphTargetEdits.create("All|Female", createTargetPresets);
+        createTargetPresets.add("Beta");
+        assertThrows(NullPointerException.class,
+                () -> CustomMorphTargetEdits.create("All|Other", Arrays.asList("Alpha", null)));
+        assertRejectedWithCode(session.apply(CustomMorphTargetEdits.create("All|NullList", null)),
+                ProjectDiagnosticCodes.SLIDER_PRESET_NOT_FOUND, beforeTargetCreate);
+        ProjectOutcome createdTarget = session.apply(createTarget);
+        assertInstanceOf(ChangedOutcome.class, createdTarget);
+        assertEquals(List.of("Alpha"),
+                createdTarget.getSnapshot().getCustomMorphTargets().getFirst().getSliderPresetNames());
+
+        // CustomMorphTargetEdits.addSliderPresets(targetName, sliderPresetNames)
+        ProjectSnapshot beforeTargetAdd = session.apply(CustomMorphTargetEdits.create("All|Male")).getSnapshot();
+        List<String> addTargetPresets = new ArrayList<>(List.of("Beta"));
+        ProjectEdit addToTarget = CustomMorphTargetEdits.addSliderPresets("All|Male", addTargetPresets);
+        addTargetPresets.add("Alpha");
+        assertThrows(NullPointerException.class,
+                () -> CustomMorphTargetEdits.addSliderPresets("All|Male", Arrays.asList("Beta", null)));
+        assertRejectedWithCode(session.apply(CustomMorphTargetEdits.addSliderPresets("All|Male", null)),
+                ProjectDiagnosticCodes.SLIDER_PRESET_NOT_FOUND, beforeTargetAdd);
+        ProjectOutcome addedToTarget = session.apply(addToTarget);
+        assertInstanceOf(ChangedOutcome.class, addedToTarget);
+        assertEquals(List.of("Beta"),
+                addedToTarget.getSnapshot().getCustomMorphTargets().get(1).getSliderPresetNames());
+
+        // CustomMorphTargetEdits.deleteAll(names)
+        ProjectSnapshot beforeTargetDeleteAll = session.getSnapshot();
+        List<String> targetsToDelete = new ArrayList<>(List.of("All|Male"));
+        ProjectEdit deleteTargets = CustomMorphTargetEdits.deleteAll(targetsToDelete);
+        targetsToDelete.add("All|Female");
+        assertThrows(NullPointerException.class,
+                () -> CustomMorphTargetEdits.deleteAll(Arrays.asList("All|Male", null)));
+        assertCustomMorphTargetRejected(session.apply(CustomMorphTargetEdits.deleteAll(null)),
+                ProjectDiagnosticCodes.CUSTOM_MORPH_TARGET_NAME_REQUIRED, beforeTargetDeleteAll);
+        ProjectOutcome deletedTargets = session.apply(deleteTargets);
+        assertInstanceOf(ChangedOutcome.class, deletedTargets);
+        assertEquals(List.of("All|Female"), customMorphTargetNames(deletedTargets.getSnapshot()));
+
+        // NpcMorphAssignmentEdits.addSliderPresets(identity, sliderPresetNames)
+        NpcMorphAssignmentIdentity aela = new NpcMorphAssignmentIdentity("Skyrim.esm", "Aela");
+        NpcMorphAssignmentIdentity lydia = new NpcMorphAssignmentIdentity("Skyrim.esm", "Lydia");
+        NpcMorphAssignmentIdentity mjoll = new NpcMorphAssignmentIdentity("Skyrim.esm", "Mjoll");
+        session.apply(NpcMorphAssignmentEdits.addNpc(npc("Aela", "Skyrim.esm", "Aela")));
+        session.apply(NpcMorphAssignmentEdits.addNpc(npc("Lydia", "Skyrim.esm", "Lydia")));
+        ProjectSnapshot beforeNpcAdd = session.apply(
+                NpcMorphAssignmentEdits.addNpc(npc("Mjoll", "Skyrim.esm", "Mjoll"))).getSnapshot();
+        List<String> addNpcPresets = new ArrayList<>(List.of("Alpha"));
+        ProjectEdit addToNpc = NpcMorphAssignmentEdits.addSliderPresets(aela, addNpcPresets);
+        addNpcPresets.add("Beta");
+        assertThrows(NullPointerException.class,
+                () -> NpcMorphAssignmentEdits.addSliderPresets(aela, Arrays.asList("Alpha", null)));
+        assertRejectedWithCode(session.apply(NpcMorphAssignmentEdits.addSliderPresets(aela, null)),
+                ProjectDiagnosticCodes.SLIDER_PRESET_NOT_FOUND, beforeNpcAdd);
+        ProjectOutcome addedToNpc = session.apply(addToNpc);
+        assertInstanceOf(ChangedOutcome.class, addedToNpc);
+        assertEquals(List.of("Alpha"), npcAssignments(addedToNpc.getSnapshot(), "Aela"));
+
+        // NpcMorphAssignmentEdits.fillEmpty(choices)
+        ProjectSnapshot beforeFillEmpty = session.getSnapshot();
+        List<NpcSliderPresetChoice> fillChoices = new ArrayList<>(List.of(new NpcSliderPresetChoice(lydia, "Beta")));
+        ProjectEdit fillEmpty = NpcMorphAssignmentEdits.fillEmpty(fillChoices);
+        fillChoices.add(new NpcSliderPresetChoice(mjoll, "Alpha"));
+        assertThrows(NullPointerException.class,
+                () -> NpcMorphAssignmentEdits.fillEmpty(Arrays.asList(new NpcSliderPresetChoice(lydia, "Beta"), null)));
+        assertNpcRejected(session.apply(NpcMorphAssignmentEdits.fillEmpty(null)),
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED, beforeFillEmpty);
+        ProjectOutcome filledEmpty = session.apply(fillEmpty);
+        assertInstanceOf(ChangedOutcome.class, filledEmpty);
+        assertEquals(List.of("Beta"), npcAssignments(filledEmpty.getSnapshot(), "Lydia"));
+        assertTrue(npcAssignments(filledEmpty.getSnapshot(), "Mjoll").isEmpty());
+
+        // NpcMorphAssignmentEdits.removeNpcs(identities)
+        ProjectSnapshot beforeRemoveNpcs = session.getSnapshot();
+        List<NpcMorphAssignmentIdentity> npcsToRemove = new ArrayList<>(List.of(mjoll));
+        ProjectEdit removeNpcs = NpcMorphAssignmentEdits.removeNpcs(npcsToRemove);
+        npcsToRemove.add(lydia);
+        assertThrows(NullPointerException.class,
+                () -> NpcMorphAssignmentEdits.removeNpcs(Arrays.asList(mjoll, null)));
+        assertNpcRejected(session.apply(NpcMorphAssignmentEdits.removeNpcs(null)),
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED, beforeRemoveNpcs);
+        ProjectOutcome removedNpcs = session.apply(removeNpcs);
+        assertInstanceOf(ChangedOutcome.class, removedNpcs);
+        assertEquals(List.of("Skyrim.esm/Aela", "Skyrim.esm/Lydia"), npcIdentities(removedNpcs.getSnapshot()));
+
+        // SliderPresetEdits.deleteAll(names)
+        ProjectSnapshot beforePresetDeleteAll = session.getSnapshot();
+        List<String> presetNamesToDelete = new ArrayList<>(List.of("Alpha"));
+        ProjectEdit deletePresets = SliderPresetEdits.deleteAll(presetNamesToDelete);
+        presetNamesToDelete.add("Beta");
+        assertThrows(NullPointerException.class,
+                () -> SliderPresetEdits.deleteAll(Arrays.asList("Alpha", null)));
+        assertRejectedWithCode(session.apply(SliderPresetEdits.deleteAll(null)),
+                ProjectDiagnosticCodes.SLIDER_PRESET_NAME_REQUIRED, beforePresetDeleteAll);
+        ProjectOutcome deletedPresets = session.apply(deletePresets);
+        assertInstanceOf(ChangedOutcome.class, deletedPresets);
+        assertEquals(List.of("Beta"), sliderPresetNames(deletedPresets.getSnapshot()));
+    }
+
+    /**
+     * Verifies that edits from all three sealed families require an active Project
+     * before New Project or Open and never mutate the pre-lifecycle snapshot.
+     */
+    @Test
+    void editsFromAllFamiliesBeforeActiveProjectReturnStructuredRejection() {
         ProjectSession session = ProjectSessions.create(emptySettings());
         ProjectSnapshot before = session.getSnapshot();
-        ProjectEdit unsupported = new ProjectEdit() {
-        };
+        List<ProjectEdit> edits = List.of(
+                SliderPresetEdits.create("Alpha"),
+                CustomMorphTargetEdits.create("All|Female"),
+                NpcMorphAssignmentEdits.create("Aela", "Skyrim.esm", "Aela", "NordRace", "0001A696"));
 
-        ProjectOutcome outcome = session.apply(unsupported);
+        assertThrows(NullPointerException.class, () -> session.apply(null));
+        for (ProjectEdit edit : edits) {
+            ProjectOutcome outcome = session.apply(edit);
 
-        assertInstanceOf(RejectedOutcome.class, outcome);
-        assertSame(before, outcome.getSnapshot());
-        assertSame(before, session.getSnapshot());
-        assertEquals("PROJECT_EDIT_UNSUPPORTED", outcome.getDiagnostics().getFirst().getCode());
-        assertEquals("project-edit", outcome.getDiagnostics().getFirst().getSourceLocation().getElement().get());
+            assertInstanceOf(RejectedOutcome.class, outcome);
+            assertSame(before, outcome.getSnapshot());
+            assertSame(before, session.getSnapshot());
+            assertFalse(before.isDirty());
+            assertEquals(ProjectDiagnosticCodes.ACTIVE_PROJECT_REQUIRED,
+                    outcome.getDiagnostics().getFirst().getCode());
+            assertEquals("project", outcome.getDiagnostics().getFirst().getSourceLocation().getElement().get());
+        }
     }
 
     /**

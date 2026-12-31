@@ -1,9 +1,13 @@
 package com.asdasfa.jbs2bg.project;
 
 /**
- * Marker interface for immutable, explicit Project mutation requests.
- * Implementations interpret known request value types; requests never execute
- * caller-supplied mutation behavior.
+ * Closed sealed hierarchy of immutable, explicit Project mutation requests.
+ * Callers construct requests through the public {@code *Edits} factories;
+ * {@link ProjectSession#apply(ProjectEdit)} interprets the closed request
+ * families exhaustively and requests never execute caller-supplied mutation
+ * behavior.
  */
-public interface ProjectEdit {
+public sealed interface ProjectEdit permits SliderPresetEdits.SliderPresetEdit,
+        CustomMorphTargetEdits.CustomMorphTargetEdit,
+        NpcMorphAssignmentEdits.NpcMorphAssignmentEdit {
 }

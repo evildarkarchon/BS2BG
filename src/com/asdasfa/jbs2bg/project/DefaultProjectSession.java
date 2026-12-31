@@ -511,76 +511,89 @@ final class DefaultProjectSession implements ProjectSession {
     public ProjectOutcome apply(ProjectEdit edit) {
         Objects.requireNonNull(edit, "edit");
         synchronized (operationLock) {
-            if ((edit instanceof SliderPresetEdits.SliderPresetEdit
-                    || edit instanceof CustomMorphTargetEdits.CustomMorphTargetEdit
-                    || edit instanceof NpcMorphAssignmentEdits.NpcMorphAssignmentEdit)
-                    && snapshot.getLifecycleStatus() == ProjectLifecycleStatus.NO_PROJECT)
+            if (snapshot.getLifecycleStatus() == ProjectLifecycleStatus.NO_PROJECT)
                 return rejectedActiveProjectRequired();
-            if (edit instanceof NpcMorphAssignmentEdits.Create authoredNpc)
-                return outcome(project.createNpcMorphAssignment(authoredNpc.getDisplayName(),
-                        authoredNpc.getPluginName(), authoredNpc.getEditorId(), authoredNpc.getRace(),
-                        authoredNpc.getFormId()));
-            if (edit instanceof NpcMorphAssignmentEdits.AddNpc npc)
-                return outcome(project.addNpcMorphAssignment(npc.getSource()));
-            if (edit instanceof NpcMorphAssignmentEdits.AddSliderPreset preset)
-                return outcome(project.assignSliderPreset(
-                        Project.ReferrerKey.npcMorphAssignment(preset.getIdentity()), preset.getSliderPresetName()));
-            if (edit instanceof NpcMorphAssignmentEdits.AddSliderPresets presets)
-                return outcome(project.assignSliderPresets(
-                        Project.ReferrerKey.npcMorphAssignment(presets.getIdentity()),
-                        presets.getSliderPresetNames()));
-            if (edit instanceof NpcMorphAssignmentEdits.RemoveSliderPreset preset)
-                return outcome(project.unassignSliderPreset(
-                        Project.ReferrerKey.npcMorphAssignment(preset.getIdentity()), preset.getSliderPresetName()));
-            if (edit instanceof NpcMorphAssignmentEdits.ClearSliderPresets presets)
-                return outcome(project.clearSliderPresetAssignments(
-                        Project.ReferrerKey.npcMorphAssignment(presets.getIdentity())));
-            if (edit instanceof NpcMorphAssignmentEdits.RemoveNpc npc)
-                return outcome(project.removeNpcMorphAssignment(npc.getIdentity()));
-            if (edit instanceof NpcMorphAssignmentEdits.RemoveNpcs npcs)
-                return outcome(project.removeNpcMorphAssignments(npcs.getIdentities()));
-            if (edit instanceof NpcMorphAssignmentEdits.FillEmpty empty)
-                return outcome(project.fillEmptyNpcMorphAssignments(empty.getChoices()));
-            if (edit instanceof CustomMorphTargetEdits.Create create)
-                return outcome(project.createCustomMorphTarget(create.getName(), create.getSliderPresetNames()));
-            if (edit instanceof CustomMorphTargetEdits.AddSliderPreset preset)
-                return outcome(project.assignSliderPreset(
-                        Project.ReferrerKey.customMorphTarget(preset.getTargetName()), preset.getSliderPresetName()));
-            if (edit instanceof CustomMorphTargetEdits.AddSliderPresets presets)
-                return outcome(project.assignSliderPresets(
-                        Project.ReferrerKey.customMorphTarget(presets.getTargetName()),
-                        presets.getSliderPresetNames()));
-            if (edit instanceof CustomMorphTargetEdits.RemoveSliderPreset preset)
-                return outcome(project.unassignSliderPreset(
-                        Project.ReferrerKey.customMorphTarget(preset.getTargetName()), preset.getSliderPresetName()));
-            if (edit instanceof CustomMorphTargetEdits.ClearSliderPresets presets)
-                return outcome(project.clearSliderPresetAssignments(
-                        Project.ReferrerKey.customMorphTarget(presets.getTargetName())));
-            if (edit instanceof CustomMorphTargetEdits.Delete delete)
-                return outcome(project.removeCustomMorphTarget(delete.getName()));
-            if (edit instanceof CustomMorphTargetEdits.DeleteAll all)
-                return outcome(project.removeCustomMorphTargets(all.getNames()));
-            if (edit instanceof SliderPresetEdits.Create create)
-                return createSliderPreset(create);
-            if (edit instanceof SliderPresetEdits.Duplicate duplicate)
-                return outcome(project.duplicateSliderPreset(duplicate.getSourceName(), duplicate.getDuplicateName()));
-            if (edit instanceof SliderPresetEdits.Update update)
-                return updateSliderPreset(update);
-            if (edit instanceof SliderPresetEdits.Rename rename)
-                return outcome(project.renameSliderPreset(rename.getCurrentName(), rename.getNewName()));
-            if (edit instanceof SliderPresetEdits.Delete delete)
-                return outcome(project.removeSliderPreset(delete.getName()));
-            if (edit instanceof SliderPresetEdits.DeleteAll all)
-                return outcome(project.removeSliderPresets(all.getNames()));
-            if (edit instanceof SliderPresetEdits.SetUunp uunp)
-                return setSliderPresetUunp(uunp);
-            if (edit instanceof SliderPresetEdits.SetSliderChoice choice)
-                return setSliderChoice(choice);
-            SourceLocation location = new SourceLocation(Optional.empty(), Optional.of("project-edit"),
-                    OptionalInt.empty(), OptionalInt.empty());
-            return rejected(ProjectDiagnosticCodes.EDIT_UNSUPPORTED, location,
-                    "The Project edit request type is not supported.");
+            return switch (edit) {
+                case SliderPresetEdits.SliderPresetEdit sliderPreset -> applySliderPreset(sliderPreset);
+                case CustomMorphTargetEdits.CustomMorphTargetEdit customTarget ->
+                        applyCustomMorphTarget(customTarget);
+                case NpcMorphAssignmentEdits.NpcMorphAssignmentEdit npcAssignment ->
+                        applyNpcMorphAssignment(npcAssignment);
+            };
         }
+    }
+
+    /**
+     * Dispatches one Slider Preset edit against the active Project aggregate.
+     *
+     * @param edit sealed Slider Preset edit request
+     * @return typed outcome carrying the latest coherent snapshot
+     */
+    private ProjectOutcome applySliderPreset(SliderPresetEdits.SliderPresetEdit edit) {
+        return switch (edit) {
+            case SliderPresetEdits.Create create -> createSliderPreset(create);
+            case SliderPresetEdits.Duplicate duplicate -> outcome(
+                    project.duplicateSliderPreset(duplicate.sourceName(), duplicate.duplicateName()));
+            case SliderPresetEdits.Update update -> updateSliderPreset(update);
+            case SliderPresetEdits.Rename rename -> outcome(
+                    project.renameSliderPreset(rename.currentName(), rename.newName()));
+            case SliderPresetEdits.Delete delete -> outcome(project.removeSliderPreset(delete.name()));
+            case SliderPresetEdits.DeleteAll all -> outcome(project.removeSliderPresets(all.names()));
+            case SliderPresetEdits.SetUunp uunp -> setSliderPresetUunp(uunp);
+            case SliderPresetEdits.SetSliderChoice choice -> setSliderChoice(choice);
+        };
+    }
+
+    /**
+     * Dispatches one Custom Morph Target edit against the active Project aggregate.
+     *
+     * @param edit sealed Custom Morph Target edit request
+     * @return typed outcome carrying the latest coherent snapshot
+     */
+    private ProjectOutcome applyCustomMorphTarget(CustomMorphTargetEdits.CustomMorphTargetEdit edit) {
+        return switch (edit) {
+            case CustomMorphTargetEdits.Create create -> outcome(
+                    project.createCustomMorphTarget(create.name(), create.sliderPresetNames()));
+            case CustomMorphTargetEdits.AddSliderPreset preset -> outcome(project.assignSliderPreset(
+                    Project.ReferrerKey.customMorphTarget(preset.targetName()), preset.sliderPresetName()));
+            case CustomMorphTargetEdits.AddSliderPresets presets -> outcome(project.assignSliderPresets(
+                    Project.ReferrerKey.customMorphTarget(presets.targetName()), presets.sliderPresetNames()));
+            case CustomMorphTargetEdits.RemoveSliderPreset preset -> outcome(project.unassignSliderPreset(
+                    Project.ReferrerKey.customMorphTarget(preset.targetName()), preset.sliderPresetName()));
+            case CustomMorphTargetEdits.ClearSliderPresets presets -> outcome(project.clearSliderPresetAssignments(
+                    Project.ReferrerKey.customMorphTarget(presets.targetName())));
+            case CustomMorphTargetEdits.Delete delete -> outcome(project.removeCustomMorphTarget(delete.name()));
+            case CustomMorphTargetEdits.DeleteAll all -> outcome(project.removeCustomMorphTargets(all.names()));
+        };
+    }
+
+    /**
+     * Dispatches one NPC Morph Assignment edit against the active Project aggregate.
+     *
+     * @param edit sealed NPC Morph Assignment edit request
+     * @return typed outcome carrying the latest coherent snapshot
+     */
+    private ProjectOutcome applyNpcMorphAssignment(NpcMorphAssignmentEdits.NpcMorphAssignmentEdit edit) {
+        return switch (edit) {
+            case NpcMorphAssignmentEdits.Create authoredNpc -> outcome(project.createNpcMorphAssignment(
+                    authoredNpc.displayName(), authoredNpc.pluginName(), authoredNpc.editorId(),
+                    authoredNpc.race(), authoredNpc.formId()));
+            case NpcMorphAssignmentEdits.AddNpc npc -> outcome(project.addNpcMorphAssignment(npc.source()));
+            case NpcMorphAssignmentEdits.AddSliderPreset preset -> outcome(project.assignSliderPreset(
+                    Project.ReferrerKey.npcMorphAssignment(preset.identity()), preset.sliderPresetName()));
+            case NpcMorphAssignmentEdits.AddSliderPresets presets -> outcome(project.assignSliderPresets(
+                    Project.ReferrerKey.npcMorphAssignment(presets.identity()), presets.sliderPresetNames()));
+            case NpcMorphAssignmentEdits.RemoveSliderPreset preset -> outcome(project.unassignSliderPreset(
+                    Project.ReferrerKey.npcMorphAssignment(preset.identity()), preset.sliderPresetName()));
+            case NpcMorphAssignmentEdits.ClearSliderPresets presets -> outcome(project.clearSliderPresetAssignments(
+                    Project.ReferrerKey.npcMorphAssignment(presets.identity())));
+            case NpcMorphAssignmentEdits.RemoveNpc npc -> outcome(
+                    project.removeNpcMorphAssignment(npc.identity()));
+            case NpcMorphAssignmentEdits.RemoveNpcs npcs -> outcome(
+                    project.removeNpcMorphAssignments(npcs.identities()));
+            case NpcMorphAssignmentEdits.FillEmpty empty -> outcome(
+                    project.fillEmptyNpcMorphAssignments(empty.choices()));
+        };
     }
 
     /** {@inheritDoc} */
@@ -629,7 +642,7 @@ final class DefaultProjectSession implements ProjectSession {
      * defaults so generated output matches a save/reopen cycle.
      */
     private ProjectOutcome createSliderPreset(SliderPresetEdits.Create edit) {
-        return outcome(project.createSliderPreset(edit.getName(),
+        return outcome(project.createSliderPreset(edit.name(),
                 () -> SliderChoiceDefaults.rebuildForMode(Collections.<SliderChoiceSnapshot>emptyList(), false,
                         pinnedSettings())));
     }
@@ -640,7 +653,7 @@ final class DefaultProjectSession implements ProjectSession {
      * re-deriving effective endpoints on same-mode replacements).
      */
     private ProjectOutcome updateSliderPreset(SliderPresetEdits.Update edit) {
-        return outcome(project.updateSliderPreset(edit.getCurrentName(), edit.getReplacement(),
+        return outcome(project.updateSliderPreset(edit.currentName(), edit.replacement(),
                 (current, replacement) -> {
                     List<SliderChoiceSnapshot> canonicalChoices = SliderChoiceDefaults.sortedByName(
                             replacement.getSliderChoices());
@@ -656,8 +669,8 @@ final class DefaultProjectSession implements ProjectSession {
      * Settings-dependent default rebuild projection.
      */
     private ProjectOutcome setSliderPresetUunp(SliderPresetEdits.SetUunp edit) {
-        return outcome(project.setSliderPresetUunp(edit.getName(), edit.isUunp(),
-                current -> SliderChoiceDefaults.rebuildForMode(current.getSliderChoices(), edit.isUunp(),
+        return outcome(project.setSliderPresetUunp(edit.name(), edit.uunp(),
+                current -> SliderChoiceDefaults.rebuildForMode(current.getSliderChoices(), edit.uunp(),
                         pinnedSettings())));
     }
 
@@ -666,7 +679,7 @@ final class DefaultProjectSession implements ProjectSession {
      * Settings-dependent effective-endpoint resolution and upsert projection.
      */
     private ProjectOutcome setSliderChoice(SliderPresetEdits.SetSliderChoice edit) {
-        return outcome(project.setSliderChoice(edit.getPresetName(), edit.getChoice(),
+        return outcome(project.setSliderChoice(edit.presetName(), edit.choice(),
                 (current, choice) -> {
                     SliderChoiceSnapshot resolved = SliderChoiceDefaults.resolveEffective(choice, current.isUunp(),
                             pinnedSettings());

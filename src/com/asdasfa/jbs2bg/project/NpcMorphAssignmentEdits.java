@@ -117,264 +117,104 @@ public final class NpcMorphAssignmentEdits {
     /**
      * Identifies the closed family of NPC Morph Assignment requests.
      */
-    interface NpcMorphAssignmentEdit extends ProjectEdit {
+    sealed interface NpcMorphAssignmentEdit extends ProjectEdit
+            permits Create, AddNpc, AddSliderPreset, AddSliderPresets, RemoveSliderPreset, ClearSliderPresets,
+            RemoveNpc, RemoveNpcs, FillEmpty {
     }
 
-    /** Immutable raw Workbench values interpreted only by ProjectSession. */
-    static final class Create implements NpcMorphAssignmentEdit {
-        private final String displayName;
-        private final String pluginName;
-        private final String editorId;
-        private final String race;
-        private final String formId;
-
-        /** Captures raw values so ProjectSession remains the validation authority. */
-        Create(String displayName, String pluginName, String editorId, String race, String formId) {
-            this.displayName = displayName;
-            this.pluginName = pluginName;
-            this.editorId = editorId;
-            this.race = race;
-            this.formId = formId;
-        }
-
-        /** @return raw display name, or null when omitted */
-        String getDisplayName() {
-            return displayName;
-        }
-
-        /** @return raw plugin name, or null when omitted */
-        String getPluginName() {
-            return pluginName;
-        }
-
-        /** @return raw editor ID, or null when omitted */
-        String getEditorId() {
-            return editorId;
-        }
-
-        /** @return raw race, or null when omitted */
-        String getRace() {
-            return race;
-        }
-
-        /** @return raw Form ID, or null when omitted */
-        String getFormId() {
-            return formId;
-        }
+    /**
+     * Immutable raw Workbench values interpreted only by ProjectSession.
+     *
+     * @param displayName raw display name, or null when omitted
+     * @param pluginName  raw plugin name, or null when omitted
+     * @param editorId    raw editor ID, or null when omitted
+     * @param race        raw race, or null when omitted
+     * @param formId      raw Form ID, or null when omitted
+     */
+    record Create(String displayName, String pluginName, String editorId, String race,
+                  String formId) implements NpcMorphAssignmentEdit {
     }
 
     /**
      * Immutable NPC-add request interpreted only by the ProjectSession module.
+     *
+     * @param source immutable source values, or null for session validation
      */
-    static final class AddNpc implements NpcMorphAssignmentEdit {
-        private final NpcMorphAssignmentSnapshot source;
-
-        /**
-         * Captures immutable source values while leaving validation in ProjectSession.
-         *
-         * @param source caller-supplied NPC source values
-         */
-        AddNpc(NpcMorphAssignmentSnapshot source) {
-            this.source = source;
-        }
-
-        /**
-         * @return the immutable source values, or null when omitted
-         */
-        NpcMorphAssignmentSnapshot getSource() {
-            return source;
-        }
+    record AddNpc(NpcMorphAssignmentSnapshot source) implements NpcMorphAssignmentEdit {
     }
 
     /**
      * Immutable assignment-add request interpreted only by ProjectSession.
+     *
+     * @param identity         requested NPC identity, or null when omitted
+     * @param sliderPresetName requested Slider Preset name
      */
-    static final class AddSliderPreset implements NpcMorphAssignmentEdit {
-        private final NpcMorphAssignmentIdentity identity;
-        private final String sliderPresetName;
-
-        /**
-         * Captures both relationship endpoints for session validation.
-         *
-         * @param identity         existing NPC identity
-         * @param sliderPresetName requested Slider Preset name
-         */
-        AddSliderPreset(NpcMorphAssignmentIdentity identity, String sliderPresetName) {
-            this.identity = identity;
-            this.sliderPresetName = sliderPresetName;
-        }
-
-        /**
-         * @return the requested NPC identity, or null when omitted
-         */
-        NpcMorphAssignmentIdentity getIdentity() {
-            return identity;
-        }
-
-        /**
-         * @return the requested Slider Preset name
-         */
-        String getSliderPresetName() {
-            return sliderPresetName;
-        }
+    record AddSliderPreset(NpcMorphAssignmentIdentity identity,
+                           String sliderPresetName) implements NpcMorphAssignmentEdit {
     }
 
     /**
      * Immutable assignment-batch request interpreted only by ProjectSession.
+     *
+     * @param identity          requested NPC identity, or null when omitted
+     * @param sliderPresetNames immutable selected Slider Preset names, or null for session validation
      */
-    static final class AddSliderPresets implements NpcMorphAssignmentEdit {
-        private final NpcMorphAssignmentIdentity identity;
-        private final List<String> sliderPresetNames;
-
-        /**
-         * Defensively captures one NPC identity and the selected relationship set.
-         *
-         * @param identity          existing NPC identity
-         * @param sliderPresetNames selected Slider Preset names, or null for validation
-         */
-        AddSliderPresets(NpcMorphAssignmentIdentity identity, List<String> sliderPresetNames) {
-            this.identity = identity;
-            this.sliderPresetNames = sliderPresetNames == null ? null
+    record AddSliderPresets(NpcMorphAssignmentIdentity identity,
+                            List<String> sliderPresetNames) implements NpcMorphAssignmentEdit {
+        /** Defensively copies the selected relationship set before apply time. */
+        AddSliderPresets {
+            sliderPresetNames = sliderPresetNames == null ? null
                     : ImmutableValues.copyOf(sliderPresetNames, "sliderPresetNames");
-        }
-
-        /**
-         * @return the requested NPC identity, or null when omitted
-         */
-        NpcMorphAssignmentIdentity getIdentity() {
-            return identity;
-        }
-
-        /**
-         * @return immutable selected Slider Preset names, or null when omitted
-         */
-        List<String> getSliderPresetNames() {
-            return sliderPresetNames;
         }
     }
 
     /**
      * Immutable assignment-remove request interpreted only by ProjectSession.
+     *
+     * @param identity         requested NPC identity, or null when omitted
+     * @param sliderPresetName assigned Slider Preset name
      */
-    static final class RemoveSliderPreset implements NpcMorphAssignmentEdit {
-        private final NpcMorphAssignmentIdentity identity;
-        private final String sliderPresetName;
-
-        /**
-         * Captures both relationship endpoints for session validation.
-         *
-         * @param identity         existing NPC identity
-         * @param sliderPresetName assigned Slider Preset name
-         */
-        RemoveSliderPreset(NpcMorphAssignmentIdentity identity, String sliderPresetName) {
-            this.identity = identity;
-            this.sliderPresetName = sliderPresetName;
-        }
-
-        /**
-         * @return the requested NPC identity, or null when omitted
-         */
-        NpcMorphAssignmentIdentity getIdentity() {
-            return identity;
-        }
-
-        /**
-         * @return the requested Slider Preset name
-         */
-        String getSliderPresetName() {
-            return sliderPresetName;
-        }
+    record RemoveSliderPreset(NpcMorphAssignmentIdentity identity,
+                              String sliderPresetName) implements NpcMorphAssignmentEdit {
     }
 
     /**
      * Immutable assignment-clear request interpreted only by ProjectSession.
+     *
+     * @param identity requested NPC identity, or null when omitted
      */
-    static final class ClearSliderPresets implements NpcMorphAssignmentEdit {
-        private final NpcMorphAssignmentIdentity identity;
-
-        /**
-         * Captures the requested NPC identity for session validation.
-         *
-         * @param identity existing NPC identity
-         */
-        ClearSliderPresets(NpcMorphAssignmentIdentity identity) {
-            this.identity = identity;
-        }
-
-        /**
-         * @return the requested NPC identity, or null when omitted
-         */
-        NpcMorphAssignmentIdentity getIdentity() {
-            return identity;
-        }
+    record ClearSliderPresets(NpcMorphAssignmentIdentity identity) implements NpcMorphAssignmentEdit {
     }
 
     /**
      * Immutable single-NPC removal request interpreted only by ProjectSession.
+     *
+     * @param identity requested NPC identity, or null when omitted
      */
-    static final class RemoveNpc implements NpcMorphAssignmentEdit {
-        private final NpcMorphAssignmentIdentity identity;
-
-        /**
-         * Captures the requested identity for session validation.
-         *
-         * @param identity existing NPC identity
-         */
-        RemoveNpc(NpcMorphAssignmentIdentity identity) {
-            this.identity = identity;
-        }
-
-        /**
-         * @return the requested NPC identity, or null when omitted
-         */
-        NpcMorphAssignmentIdentity getIdentity() {
-            return identity;
-        }
+    record RemoveNpc(NpcMorphAssignmentIdentity identity) implements NpcMorphAssignmentEdit {
     }
 
     /**
      * Immutable filtered NPC removal request interpreted only by ProjectSession.
+     *
+     * @param identities immutable selected identities, or null for session validation
      */
-    static final class RemoveNpcs implements NpcMorphAssignmentEdit {
-        private final List<NpcMorphAssignmentIdentity> identities;
-
-        /**
-         * Defensively copies the caller-owned filtered identity selection.
-         *
-         * @param identities selected identities, or null for session validation
-         */
-        RemoveNpcs(List<NpcMorphAssignmentIdentity> identities) {
-            this.identities = identities == null ? null : ImmutableValues.copyOf(identities, "identities");
-        }
-
-        /**
-         * @return immutable selected identities, or null when omitted
-         */
-        List<NpcMorphAssignmentIdentity> getIdentities() {
-            return identities;
+    record RemoveNpcs(List<NpcMorphAssignmentIdentity> identities) implements NpcMorphAssignmentEdit {
+        /** Defensively copies the caller-owned filtered identity selection before apply time. */
+        RemoveNpcs {
+            identities = identities == null ? null : ImmutableValues.copyOf(identities, "identities");
         }
     }
 
     /**
      * Immutable fill-empty request interpreted only by ProjectSession.
+     *
+     * @param choices immutable explicit decisions, or null for session validation
      */
-    static final class FillEmpty implements NpcMorphAssignmentEdit {
-        private final List<NpcSliderPresetChoice> choices;
-
-        /**
-         * Defensively copies explicit caller decisions before apply time.
-         *
-         * @param choices explicit decisions, or null for session validation
-         */
-        FillEmpty(List<NpcSliderPresetChoice> choices) {
-            this.choices = choices == null ? null : ImmutableValues.copyOf(choices, "choices");
-        }
-
-        /**
-         * @return immutable explicit decisions, or null when omitted
-         */
-        List<NpcSliderPresetChoice> getChoices() {
-            return choices;
+    record FillEmpty(List<NpcSliderPresetChoice> choices) implements NpcMorphAssignmentEdit {
+        /** Defensively copies explicit caller decisions before apply time. */
+        FillEmpty {
+            choices = choices == null ? null : ImmutableValues.copyOf(choices, "choices");
         }
     }
 }
