@@ -4,7 +4,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
 /**
- * Immutable fixed-name Output artifact used for the Templates and Morphs INI documents.
+ * Immutable UTF-8 Output artifact used for the Templates and Morphs INI documents, whose filename can be retargeted
+ * via {@link #withFileName(String)}.
  */
 final class Utf8OutputArtifact implements OutputArtifact {
     private final String fileName;
@@ -21,10 +22,31 @@ final class Utf8OutputArtifact implements OutputArtifact {
         bytes = Objects.requireNonNull(text, "text").getBytes(StandardCharsets.UTF_8);
     }
 
+    /**
+     * Shares already-owned immutable UTF-8 bytes when retargeting an existing artifact's filename.
+     */
+    private Utf8OutputArtifact(String fileName, byte[] ownedBytes) {
+        this.fileName = Objects.requireNonNull(fileName, "fileName");
+        bytes = Objects.requireNonNull(ownedBytes, "ownedBytes");
+    }
+
     /** {@inheritDoc} */
     @Override
     public String getFileName() {
         return fileName;
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public String getDisplayLabel() {
+        return fileName;
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public OutputArtifact withFileName(String fileName) {
+        Objects.requireNonNull(fileName, "fileName");
+        return fileName.equals(this.fileName) ? this : new Utf8OutputArtifact(fileName, bytes);
     }
 
     /** {@inheritDoc} */

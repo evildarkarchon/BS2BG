@@ -346,10 +346,8 @@ final class SettingsJacksonAdapterTest {
         ProjectGeneratedOutput output = ProjectOutputFormatter.generate(opened.getSnapshot(), store.snapshot(), false);
 
         assertInstanceOf(ChangedOutcome.class, opened);
-        assertEquals("CBBE Curvy=Waist@0.74:0.26, Ångström/形@0.0",
-                output.getTemplateLinesByPresetName().get("CBBE Curvy"));
-        assertEquals("UUNP Athletic=Arms@0.25:0.75",
-                output.getTemplateLinesByPresetName().get("UUNP Athletic"));
+        assertEquals("CBBE Curvy=Waist@0.74:0.26, Ångström/形@0.0\r\nUUNP Athletic=Arms@0.25:0.75",
+                output.getTemplatesText());
     }
 
     /**
@@ -380,15 +378,15 @@ final class SettingsJacksonAdapterTest {
         ProjectSession session = ProjectSession.create(store::snapshot);
         ProjectOutcome opened = session.open(Path.of("test-resources", "projects",
                 "legacy-project-semantics.jbs2bg"));
-        assertEquals("CBBE Curvy=Waist@1.48:0.52, Ångström/形@0.0",
+        assertEquals("CBBE Curvy=Waist@1.48:0.52, Ångström/形@0.0\r\nUUNP Athletic=Arms@0.25:0.75",
                 ProjectOutputFormatter.generate(opened.getSnapshot(), store.snapshot(), false)
-                        .getTemplateLinesByPresetName().get("CBBE Curvy"));
+                        .getTemplatesText());
 
         assertTrue(store.reload().isSuccessful());
         assertEquals(2f, store.snapshot().standard().multipliers().get("Waist"));
-        assertEquals("CBBE Curvy=Waist@1.48:0.52, Ångström/形@0.0",
+        assertEquals("CBBE Curvy=Waist@1.48:0.52, Ångström/形@0.0\r\nUUNP Athletic=Arms@0.25:0.75",
                 ProjectOutputFormatter.generate(opened.getSnapshot(), store.snapshot(), false)
-                        .getTemplateLinesByPresetName().get("CBBE Curvy"));
+                        .getTemplatesText());
     }
 
     /** A failed lock release after disk commit still makes the replacement pair live and reports cleanup trouble. */

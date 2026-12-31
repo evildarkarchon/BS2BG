@@ -5,8 +5,21 @@ package com.asdasfa.jbs2bg.presentation;
  */
 public interface OutputArtifact {
 
-    /** @return safe destination filename for this artifact */
+    /** @return destination filename for this artifact */
     String getFileName();
+
+    /** @return concise user-facing source label suitable for Activity and reporting */
+    String getDisplayLabel();
+
+    /**
+     * Returns an immutable artifact carrying the same owned UTF-8 bytes targeted at {@code fileName}.
+     * Rejects {@code null} immediately; raw Windows filename validation is deferred to publication preflight.
+     *
+     * @param fileName destination filename to target
+     * @return this artifact when {@code fileName} is unchanged, or a retargeted artifact sharing the owned bytes
+     * @throws NullPointerException when {@code fileName} is null
+     */
+    OutputArtifact withFileName(String fileName);
 
     /** @return a defensive copy of the accepted UTF-8 bytes */
     byte[] getBytes();

@@ -15,6 +15,7 @@ import com.asdasfa.jbs2bg.presentation.OutputArtifactPublisher;
 import com.asdasfa.jbs2bg.presentation.ProjectGeneratedOutput;
 import com.asdasfa.jbs2bg.presentation.ProjectOutputFormatter;
 import com.asdasfa.jbs2bg.project.ProjectSnapshot;
+import com.asdasfa.jbs2bg.storage.PublicationHooks;
 import com.asdasfa.jbs2bg.workbench.WorkbenchProjectFlow;
 import com.asdasfa.jbs2bg.workbench.jobs.JobCoordinator;
 
@@ -167,13 +168,13 @@ public final class OutputFeature {
 
     /** Captures the selected accepted BoS artifact before asking the platform for one file destination. */
     private Update requestSelectedExport() {
-        Optional<OutputArtifact> artifact = frame.displayedArtifact();
+        Optional<BosJsonArtifact> artifact = frame.selectedBosJsonArtifact();
         JobCoordinator.Frame jobFrame = projectFlow.jobs().frame();
         if (frame.freshness() != Freshness.FRESH || selectedTab != Tab.BOS_JSON || artifact.isEmpty()
                 || jobFrame.active() || jobFrame.shutdownRequested())
             return update(false, Optional.empty());
         long token = nextEffectToken++;
-        OutputArtifact accepted = artifact.orElseThrow();
+        BosJsonArtifact accepted = artifact.orElseThrow();
         pendingSelectedExport = new PendingSelectedExport(token, accepted, frame.basis().orElseThrow());
         return update(true, Optional.of(new ChooseExportFile(token, accepted.getFileName())));
     }
@@ -216,16 +217,15 @@ public final class OutputFeature {
     }
 
     /** Captures one selected accepted BoS artifact through one shared initial-and-retry destination policy. */
-    private static ExportCapture captureSelectedExport(OutputArtifact artifact, OutputBasis basis,
+    private static ExportCapture captureSelectedExport(BosJsonArtifact bosArtifact, OutputBasis basis,
                                                        Path selectedDestination) {
-        if (!(Objects.requireNonNull(artifact, "artifact") instanceof BosJsonArtifact bosArtifact))
-            throw new IllegalArgumentException("selected Output artifact must be BoS JSON");
+        Objects.requireNonNull(bosArtifact, "bosArtifact");
         Path destination = Objects.requireNonNull(selectedDestination, "selectedDestination")
                 .toAbsolutePath().normalize();
         Path directory = destination.getParent();
         if (directory == null)
             throw new IllegalArgumentException("selected Output destination requires a parent directory");
-        OutputArtifact targeted = new SelectedOutputArtifact(bosArtifact, destination.getFileName().toString());
+        BosJsonArtifact targeted = bosArtifact.withFileName(destination.getFileName().toString());
         return new ExportCapture(List.of(targeted), List.of(), basis, directory, Optional.of(destination),
                 Optional.of(bosArtifact.getSliderPresetName()), ExportScope.SELECTED_BOS);
     }
@@ -358,7 +358,7 @@ public final class OutputFeature {
     /** Creates one retryable central-job request over already accepted, defensively owned Output bytes. */
     private JobCoordinator.Submission<ExportCapture> exportSubmission(ExportCapture capture) {
         List<String> artifactLabels = capture.artifacts().stream()
-                .map(OutputFeature::artifactLabel).toList();
+                .map(OutputArtifact::getDisplayLabel).toList();
         JobCoordinator.Operation operation = new JobCoordinator.Operation("Export Output", artifactLabels,
                 List.of(capture.destinationLabel()), Optional.of(capture.basis().describe()),
                 JobCoordinator.ConsistencyClass.SNAPSHOT_DERIVED);
@@ -366,22 +366,22 @@ public final class OutputFeature {
             context.report(JobCoordinator.Progress.indeterminate("Preflighting Output destinations", true));
             try {
                 OutputArtifactPublisher.publishAll(capture.targetDirectory(), capture.artifacts(),
-                        new OutputArtifactPublisher.PublicationContext() {
+                        new PublicationHooks() {
                             @Override
                             public void checkCancellation() {
                                 context.checkCancellation();
                             }
 
                             @Override
-                            public void beginStaging(long totalArtifacts) {
+                            public void beginStaging(long totalFiles) {
                                 context.report(JobCoordinator.Progress.determinate("Staging Output artifacts",
-                                        0L, totalArtifacts));
+                                        0L, totalFiles));
                             }
 
                             @Override
-                            public void reportStaged(long completedArtifacts, long totalArtifacts) {
+                            public void reportStaged(long completedFiles, long totalFiles) {
                                 context.report(JobCoordinator.Progress.determinate("Staging Output artifacts",
-                                        completedArtifacts, totalArtifacts));
+                                        completedFiles, totalFiles));
                             }
 
                             @Override
@@ -461,16 +461,6 @@ public final class OutputFeature {
     private static String readableMessage(IOException failure) {
         String message = failure.getMessage();
         return message == null || message.isBlank() ? failure.getClass().getSimpleName() : message;
-    }
-
-    /** Reports every BoS source-to-filename mapping while keeping fixed INI labels concise. */
-    private static String artifactLabel(OutputArtifact artifact) {
-        if (artifact instanceof BosJsonArtifact bosArtifact)
-            return bosArtifact.getFileNameMapping().formatForDisplay();
-        if (artifact instanceof SelectedOutputArtifact selected
-                && selected.source() instanceof BosJsonArtifact bosArtifact)
-            return bosArtifact.getFileNameMapping().formatForDisplay();
-        return artifact.getFileName();
     }
 
     /** Preserves the selected BoS Slider Preset when present, otherwise selects the first generated artifact. */
@@ -642,12 +632,17 @@ public final class OutputFeature {
                     .map(BosJsonArtifact::getSliderPresetName).toList();
         }
 
-        /** @return canonical text of the selected BoS artifact, or explicit empty-artifact guidance */
-        public String selectedBosText() {
+        /** @return selected BoS artifact in canonical identity order, when generated output includes one */
+        private Optional<BosJsonArtifact> selectedBosJsonArtifact() {
             return generatedOutput.stream().flatMap(output -> output.getBosJsonArtifacts().stream())
                     .filter(artifact -> selectedBosArtifact.stream().anyMatch(name ->
                             name.equalsIgnoreCase(artifact.getSliderPresetName())))
-                    .findFirst().map(BosJsonArtifact::getText)
+                    .findFirst();
+        }
+
+        /** @return canonical text of the selected BoS artifact, or explicit empty-artifact guidance */
+        public String selectedBosText() {
+            return selectedBosJsonArtifact().map(BosJsonArtifact::getText)
                     .orElse("No BoS JSON artifacts were generated.");
         }
 
@@ -656,10 +651,7 @@ public final class OutputFeature {
             return generatedOutput.flatMap(output -> switch (selectedTab) {
                 case TEMPLATES -> Optional.of(output.getTemplatesArtifact());
                 case MORPHS -> Optional.of(output.getMorphsArtifact());
-                case BOS_JSON -> output.getBosJsonArtifacts().stream()
-                        .filter(artifact -> selectedBosArtifact.stream().anyMatch(name ->
-                                name.equalsIgnoreCase(artifact.getSliderPresetName())))
-                        .findFirst().map(artifact -> (OutputArtifact) artifact);
+                case BOS_JSON -> selectedBosJsonArtifact().map(artifact -> artifact);
             });
         }
 
@@ -796,7 +788,7 @@ public final class OutputFeature {
     }
 
     /** Selected accepted artifact and basis retained while its native save chooser is open. */
-    private record PendingSelectedExport(long token, OutputArtifact artifact, OutputBasis basis) {
+    private record PendingSelectedExport(long token, BosJsonArtifact artifact, OutputBasis basis) {
         /** Requires one positive effect identity and complete accepted selected Output state. */
         private PendingSelectedExport {
             if (token <= 0)
@@ -836,32 +828,5 @@ public final class OutputFeature {
     private enum ExportScope {
         COMPLETE,
         SELECTED_BOS
-    }
-
-    /** One selected accepted artifact retargeted to the user's safe chosen filename without changing its bytes. */
-    private record SelectedOutputArtifact(OutputArtifact source, String fileName) implements OutputArtifact {
-        /** Requires the immutable accepted source and selected leaf name. */
-        private SelectedOutputArtifact {
-            Objects.requireNonNull(source, "source");
-            Objects.requireNonNull(fileName, "fileName");
-        }
-
-        /** {@inheritDoc} */
-        @Override
-        public String getFileName() {
-            return fileName;
-        }
-
-        /** {@inheritDoc} */
-        @Override
-        public byte[] getBytes() {
-            return source.getBytes();
-        }
-
-        /** {@inheritDoc} */
-        @Override
-        public String getText() {
-            return source.getText();
-        }
     }
 }

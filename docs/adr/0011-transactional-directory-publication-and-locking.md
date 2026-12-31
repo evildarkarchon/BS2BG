@@ -1,9 +1,18 @@
 ---
 status: accepted
 date: 2026-12-04
+amended: 2026-12-31
 ---
 
 # Unify transactional directory publication and cross-process locking
+
+> Amendment: `OutputArtifactPublisher` has retired its verbatim `PublicationContext` mirror and pass-through adapter
+> in favor of accepting `com.asdasfa.jbs2bg.storage.PublicationHooks` directly on `publishAll(...)`, while retaining
+> its lock acquisition, recovery, `StagedFile` adaptation, and post-commit lock-close error policy.
+> `Java25ToolchainGuardTest` pins the narrowed boundary via compiled constant-pool inspection so production classes
+> under `com.asdasfa.jbs2bg.workbench` may reference only `PublicationHooks` from `com.asdasfa.jbs2bg.storage`
+> (keeping `TransactionalDirectoryPublisher`, `DirectoryTransactionLock`, `StagedFile`, and `WindowsFileNamePolicy`
+> confined to `data` and `presentation`). Every other decision in this ADR remains accepted.
 
 `Settings` persistence (`SettingsPairPublisher`, `SettingsDirectoryLock`) and Output export (`OutputArtifactPublisher`,
 `OutputDirectoryLock`) independently implemented the same crash-safe staging, journaling, rollback, and directory-lock

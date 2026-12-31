@@ -18,6 +18,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -67,6 +70,10 @@ class Java25ToolchainGuardTest {
     private static final String EXPECTED_OS_ARCH = "amd64";
 
     private static final Pattern INCUBATOR_ARTIFACT = Pattern.compile("javafx-incubator|jfx[.]incubator", Pattern.CASE_INSENSITIVE);
+    private static final String ALLOWED_WORKBENCH_STORAGE_TYPE = "PublicationHooks";
+    private static final Pattern STORAGE_REFERENCE = Pattern.compile(
+            "com/asdasfa/jbs2bg/storage(?:/([\\p{L}\\p{N}_$/.]*)|(?![\\p{L}\\p{N}_$/]))"
+                    + "|com\\.asdasfa\\.jbs2bg\\.storage(?:\\.([\\p{L}\\p{N}_$./]*)|(?![\\p{L}\\p{N}_$./]))");
 
     /**
      * Repository layout the build compiles from; Surefire runs with the repository root as working directory.
@@ -176,11 +183,27 @@ class Java25ToolchainGuardTest {
     }
 
     /**
-     * Asserts that at least one compiled production class exists under {@code packagePrefix} and that no
-     * constant-pool UTF-8 entry in those classes contains any token in {@code forbiddenTokens}.
+     * Returns every disallowed {@code com.asdasfa.jbs2bg.storage} reference token found in one constant-pool UTF-8
+     * entry, permitting strictly {@code PublicationHooks}.
      */
-    private static void assertPackageConstantPoolExcludes(String packagePrefix, List<String> forbiddenTokens,
-            String emptyMessage, String violationMessage) throws IOException, URISyntaxException {
+    private static List<String> disallowedStorageReferences(String constant) {
+        List<String> disallowed = new ArrayList<>();
+        Matcher matcher = STORAGE_REFERENCE.matcher(constant);
+        while (matcher.find()) {
+            String referencedType = matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
+            if (!ALLOWED_WORKBENCH_STORAGE_TYPE.equals(referencedType))
+                disallowed.add(matcher.group());
+        }
+        return disallowed;
+    }
+
+    /**
+     * Asserts that at least one compiled production class exists under {@code packagePrefix} and that
+     * {@code collectViolations} records no violation details for any constant-pool UTF-8 entry in those classes.
+     */
+    private static void assertPackageConstantPoolHasNoViolations(String packagePrefix,
+            BiConsumer<String, Consumer<String>> collectViolations, String emptyMessage, String violationMessage)
+            throws IOException, URISyntaxException {
         List<String> violations = new ArrayList<>();
         Path classesRoot = productionClassesRoot();
         int scannedClasses = 0;
@@ -189,15 +212,26 @@ class Java25ToolchainGuardTest {
             if (!relative.startsWith(packagePrefix))
                 continue;
             scannedClasses++;
-            for (String constant : readConstantPoolText(classFile)) {
-                for (String token : forbiddenTokens) {
-                    if (constant.contains(token))
-                        violations.add(relative + " -> " + constant);
-                }
-            }
+            Consumer<String> recordViolation = detail -> violations.add(relative + " -> " + detail);
+            for (String constant : readConstantPoolText(classFile))
+                collectViolations.accept(constant, recordViolation);
         }
         assertTrue(scannedClasses > 0, emptyMessage);
         assertEquals(List.of(), violations, violationMessage);
+    }
+
+    /**
+     * Asserts that at least one compiled production class exists under {@code packagePrefix} and that no
+     * constant-pool UTF-8 entry in those classes contains any token in {@code forbiddenTokens}.
+     */
+    private static void assertPackageConstantPoolExcludes(String packagePrefix, List<String> forbiddenTokens,
+            String emptyMessage, String violationMessage) throws IOException, URISyntaxException {
+        assertPackageConstantPoolHasNoViolations(packagePrefix, (constant, recordViolation) -> {
+            for (String token : forbiddenTokens) {
+                if (constant.contains(token))
+                    recordViolation.accept(constant);
+            }
+        }, emptyMessage, violationMessage);
     }
 
     @Test
@@ -360,6 +394,73 @@ class Java25ToolchainGuardTest {
         }
         assertEquals(List.of(), violations,
                 "centralized job and Project operation seams must remain JavaFX-independent");
+    }
+
+    /**
+     * Workbench package bytecode may reference only {@code PublicationHooks} from {@code com.asdasfa.jbs2bg.storage};
+     * locks, transactional publishers, staged files, and filename policies remain confined to {@code data} and
+     * {@code presentation} (ADR-0011 amendment).
+     */
+    @Test
+    void workbenchPackageReferencesOnlyPublicationHooksFromStorage() throws IOException, URISyntaxException {
+        assertPackageConstantPoolHasNoViolations(
+                "com/asdasfa/jbs2bg/workbench/",
+                (constant, recordViolation) -> {
+                    for (String disallowed : disallowedStorageReferences(constant))
+                        recordViolation.accept(disallowed + " (in " + constant + ")");
+                },
+                "expected compiled production classes under com/asdasfa/jbs2bg/workbench/",
+                "workbench package may reference only PublicationHooks from com.asdasfa.jbs2bg.storage");
+    }
+
+    /**
+     * Verifies the storage-reference matcher permits PublicationHooks descriptors and rejects every other storage
+     * type token, including multi-type descriptors, nested/prefix-sharing types, subpackages, and dotted strings.
+     */
+    @Test
+    void workbenchStorageReferenceGuardRejectsNonPublicationHooksTokens() {
+        assertEquals(List.of(), disallowedStorageReferences("com/asdasfa/jbs2bg/storage/PublicationHooks"));
+        assertEquals(List.of(), disallowedStorageReferences(
+                "(Ljava/nio/file/Path;Ljava/util/List;Lcom/asdasfa/jbs2bg/storage/PublicationHooks;)V"));
+        assertEquals(List.of(), disallowedStorageReferences("[Lcom/asdasfa/jbs2bg/storage/PublicationHooks;"));
+        assertEquals(List.of(), disallowedStorageReferences("com.asdasfa.jbs2bg.storage.PublicationHooks"));
+        assertEquals(List.of(), disallowedStorageReferences("com/asdasfa/jbs2bg/workbench/output/OutputFeature"));
+
+        assertEquals(List.of("com/asdasfa/jbs2bg/storage/TransactionalDirectoryPublisher"),
+                disallowedStorageReferences("com/asdasfa/jbs2bg/storage/TransactionalDirectoryPublisher"));
+        assertEquals(List.of("com/asdasfa/jbs2bg/storage/DirectoryTransactionLock"),
+                disallowedStorageReferences("Lcom/asdasfa/jbs2bg/storage/DirectoryTransactionLock;"));
+        assertEquals(List.of("com/asdasfa/jbs2bg/storage/WindowsFileNamePolicy"),
+                disallowedStorageReferences("com/asdasfa/jbs2bg/storage/WindowsFileNamePolicy"));
+        assertEquals(List.of("com/asdasfa/jbs2bg/storage/StagedFile"),
+                disallowedStorageReferences(
+                        "(Lcom/asdasfa/jbs2bg/storage/PublicationHooks;Lcom/asdasfa/jbs2bg/storage/StagedFile;)V"));
+        assertEquals(List.of("com/asdasfa/jbs2bg/storage/PublicationHooks$Inner"),
+                disallowedStorageReferences("com/asdasfa/jbs2bg/storage/PublicationHooks$Inner"));
+        assertEquals(List.of("com/asdasfa/jbs2bg/storage/PublicationHooksHelper"),
+                disallowedStorageReferences("Lcom/asdasfa/jbs2bg/storage/PublicationHooksHelper;"));
+        assertEquals(List.of("com/asdasfa/jbs2bg/storage/PublicationHooks.Inner"),
+                disallowedStorageReferences("Lcom/asdasfa/jbs2bg/storage/PublicationHooks.Inner;"));
+        assertEquals(List.of("com/asdasfa/jbs2bg/storage/sub/PublicationHooks"),
+                disallowedStorageReferences("com/asdasfa/jbs2bg/storage/sub/PublicationHooks"));
+        assertEquals(List.of("com/asdasfa/jbs2bg/storage/"),
+                disallowedStorageReferences("com/asdasfa/jbs2bg/storage/"));
+        assertEquals(List.of("com/asdasfa/jbs2bg/storage"),
+                disallowedStorageReferences("com/asdasfa/jbs2bg/storage"));
+        assertEquals(List.of("com.asdasfa.jbs2bg.storage.TransactionalDirectoryPublisher"),
+                disallowedStorageReferences("com.asdasfa.jbs2bg.storage.TransactionalDirectoryPublisher"));
+        assertEquals(List.of("com.asdasfa.jbs2bg.storage.StagedFile"),
+                disallowedStorageReferences("[Lcom.asdasfa.jbs2bg.storage.StagedFile;"));
+        assertEquals(List.of("com.asdasfa.jbs2bg.storage.PublicationHooks$Inner"),
+                disallowedStorageReferences("com.asdasfa.jbs2bg.storage.PublicationHooks$Inner"));
+        assertEquals(List.of("com.asdasfa.jbs2bg.storage.PublicationHooksHelper"),
+                disallowedStorageReferences("com.asdasfa.jbs2bg.storage.PublicationHooksHelper"));
+        assertEquals(List.of("com.asdasfa.jbs2bg.storage.sub.PublicationHooks"),
+                disallowedStorageReferences("com.asdasfa.jbs2bg.storage.sub.PublicationHooks"));
+        assertEquals(List.of("com.asdasfa.jbs2bg.storage."),
+                disallowedStorageReferences("com.asdasfa.jbs2bg.storage."));
+        assertEquals(List.of("com.asdasfa.jbs2bg.storage"),
+                disallowedStorageReferences("com.asdasfa.jbs2bg.storage"));
     }
 
     /**

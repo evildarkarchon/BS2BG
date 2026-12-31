@@ -29,7 +29,7 @@ public final class OutputArtifactPublisher {
     }
 
     /**
-     * Publishes a complete artifact set through the non-cancellable context.
+     * Publishes a complete artifact set through the non-cancellable publication hooks.
      *
      * @param targetDirectory existing destination directory
      * @param artifacts       complete accepted artifact set
@@ -37,7 +37,7 @@ public final class OutputArtifactPublisher {
      */
     public static void publishAll(Path targetDirectory, List<? extends OutputArtifact> artifacts)
             throws IOException {
-        publishAll(targetDirectory, artifacts, PublicationContext.nonCancellable());
+        publishAll(targetDirectory, artifacts, PublicationHooks.nonCancellable());
     }
 
     /**
@@ -45,13 +45,13 @@ public final class OutputArtifactPublisher {
      *
      * @param targetDirectory existing destination directory
      * @param artifacts       complete accepted artifact set
-     * @param context         cancellation, progress, and commit-linearization receiver
+     * @param hooks           cancellation, progress, and commit-linearization receiver
      * @throws IOException           when preflight, staging, replacement, or rollback fails
      * @throws CancellationException when cancellation wins before transactional replacement
      */
     public static void publishAll(Path targetDirectory, List<? extends OutputArtifact> artifacts,
-                                  PublicationContext context) throws IOException {
-        publishAll(targetDirectory, artifacts, context, DirectoryTransactionLock::close);
+                                  PublicationHooks hooks) throws IOException {
+        publishAll(targetDirectory, artifacts, hooks, DirectoryTransactionLock::close);
     }
 
     /**
@@ -60,31 +60,31 @@ public final class OutputArtifactPublisher {
      *
      * @param targetDirectory existing destination directory
      * @param artifacts       complete accepted artifact set
-     * @param context         cancellation, progress, and commit-linearization receiver
+     * @param hooks           cancellation, progress, and commit-linearization receiver
      * @param lockCloser      releases the acquired destination lock
      * @throws IOException           when publication fails before its complete batch has committed
      * @throws CancellationException when cancellation wins before transactional replacement
      */
     static void publishAll(Path targetDirectory, List<? extends OutputArtifact> artifacts,
-                           PublicationContext context, LockCloser lockCloser) throws IOException {
-        Objects.requireNonNull(context, "context");
+                           PublicationHooks hooks, LockCloser lockCloser) throws IOException {
+        Objects.requireNonNull(hooks, "hooks");
         Objects.requireNonNull(lockCloser, "lockCloser");
         DirectoryTransactionLock directoryLock;
         try {
-            directoryLock = PUBLISHER.acquire(targetDirectory, context::checkCancellation);
+            directoryLock = PUBLISHER.acquire(targetDirectory, hooks::checkCancellation);
         } catch (FileLockInterruptionException | ClosedByInterruptException interrupted) {
             // A job cancellation interrupts the worker while polling for the lock; prefer cooperative CancellationException.
-            context.checkCancellation();
+            hooks.checkCancellation();
             throw interrupted;
         }
         Closeable ownedLock = () -> lockCloser.close(directoryLock);
         boolean published = false;
         try (ownedLock) {
-            context.checkCancellation();
+            hooks.checkCancellation();
             // Once admitted, prior-transaction housekeeping must finish without leaving another mixed batch.
             directoryLock.recover();
             List<StagedFile> stagedFiles = toStagedFiles(artifacts);
-            directoryLock.publish(stagedFiles, toPublicationHooks(context));
+            directoryLock.publish(stagedFiles, hooks);
             published = true;
         } catch (IOException failure) {
             if (!published)
@@ -100,71 +100,6 @@ public final class OutputArtifactPublisher {
         for (OutputArtifact artifact : accepted)
             stagedFiles.add(new StagedFile(artifact.getFileName(), artifact::getBytes));
         return stagedFiles;
-    }
-
-    /** Bridges Output's public publication callbacks onto the shared storage transaction hooks. */
-    private static PublicationHooks toPublicationHooks(PublicationContext context) {
-        return new PublicationHooks() {
-            @Override
-            public void checkCancellation() {
-                context.checkCancellation();
-            }
-
-            @Override
-            public void beginStaging(long totalFiles) {
-                context.beginStaging(totalFiles);
-            }
-
-            @Override
-            public void reportStaged(long completedFiles, long totalFiles) {
-                context.reportStaged(completedFiles, totalFiles);
-            }
-
-            @Override
-            public boolean beginCommit() {
-                return context.beginCommit();
-            }
-        };
-    }
-
-    /** Worker-facing safe points kept independent from the Workbench job implementation. */
-    public interface PublicationContext {
-        /** Returns a context for synchronous compatibility publication. */
-        static PublicationContext nonCancellable() {
-            return new PublicationContext() {
-                @Override
-                public void checkCancellation() {
-                    // Synchronous compatibility publication intentionally has no cancellation source.
-                }
-
-                @Override
-                public void beginStaging(long totalArtifacts) {
-                    // Synchronous compatibility publication intentionally discards phase changes.
-                }
-
-                @Override
-                public void reportStaged(long completedArtifacts, long totalArtifacts) {
-                    // Synchronous compatibility publication intentionally discards progress.
-                }
-
-                @Override
-                public boolean beginCommit() {
-                    return true;
-                }
-            };
-        }
-
-        /** Throws when cancellation has been accepted at the current pre-commit safe point. */
-        void checkCancellation();
-
-        /** Announces the cancellable staging phase before the first accepted artifact byte is written. */
-        void beginStaging(long totalArtifacts);
-
-        /** Reports one real staged artifact out of the immutable batch total. */
-        void reportStaged(long completedArtifacts, long totalArtifacts);
-
-        /** @return true when non-cancellable transactional replacement may begin */
-        boolean beginCommit();
     }
 
     /** Destination lock close injected only for deterministic post-commit fault tests. */
