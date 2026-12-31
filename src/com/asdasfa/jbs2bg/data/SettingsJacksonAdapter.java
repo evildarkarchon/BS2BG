@@ -191,7 +191,7 @@ final class SettingsJacksonAdapter {
         } catch (SettingsFormatException exception) {
             throw exception;
         } catch (JacksonException exception) {
-            throw jacksonFailure(exception, source, "/", exception.getLocation());
+            throw jacksonFailure(exception, source, "/", JacksonJson.bestLocation(exception, null));
         }
     }
 
@@ -249,9 +249,7 @@ final class SettingsJacksonAdapter {
                         }
                     }
                 } catch (JacksonException exception) {
-                    TokenStreamLocation location = exception.getLocation() == null
-                            ? parser.currentLocation() : exception.getLocation();
-                    throw jacksonFailure(exception, source, path, location);
+                    throw jacksonFailure(exception, source, path, JacksonJson.bestLocation(exception, parser));
                 }
             }
             for (String required : List.of("Defaults", "Multipliers", "Inverted")) {
@@ -266,9 +264,7 @@ final class SettingsJacksonAdapter {
         } catch (SettingsFormatException exception) {
             throw exception;
         } catch (JacksonException exception) {
-            TokenStreamLocation location = exception.getLocation() == null
-                    ? parser.currentLocation() : exception.getLocation();
-            throw jacksonFailure(exception, source, "/", location);
+            throw jacksonFailure(exception, source, "/", JacksonJson.bestLocation(exception, parser));
         }
     }
 
@@ -327,12 +323,16 @@ final class SettingsJacksonAdapter {
                                         Map<String, Float> destination) {
         require(token, JsonToken.START_OBJECT, source, path, parser);
         Set<String> names = new LinkedHashSet<>();
-        while (parser.nextToken() != JsonToken.END_OBJECT) {
+        while (nextObjectToken(parser, source, path) != JsonToken.END_OBJECT) {
             String name = requireName(parser, source, path);
             String memberPath = child(path, name);
             if (!names.add(name))
                 throw duplicate(source, memberPath, parser);
-            destination.put(name, finiteFloat(parser, parser.nextToken(), source, memberPath));
+            try {
+                destination.put(name, finiteFloat(parser, parser.nextToken(), source, memberPath));
+            } catch (JacksonException exception) {
+                throw jacksonFailure(exception, source, memberPath, JacksonJson.bestLocation(exception, parser));
+            }
         }
     }
 
@@ -365,6 +365,32 @@ final class SettingsJacksonAdapter {
             throw failure("SETTINGS_NUMBER_NON_FINITE", source, path, parser.currentTokenLocation(),
                     "Settings number must convert to a finite Java float.");
         return value;
+    }
+
+    /**
+     * Advances to the next member or closing brace of an object, attributing lookahead scalar failures
+     * (such as overlong numeric lexemes scanned during {@link JsonParser#nextToken()}) to that member.
+     */
+    private static JsonToken nextObjectToken(JsonParser parser, Path source, String ownerPath) {
+        try {
+            return parser.nextToken();
+        } catch (JacksonException exception) {
+            throw jacksonFailure(exception, source, memberFailurePath(ownerPath, parser),
+                    JacksonJson.bestLocation(exception, parser));
+        }
+    }
+
+    /**
+     * Resolves the member path when Jackson already updated the current token to {@link JsonToken#PROPERTY_NAME}
+     * before failing while scanning the member's colon or lookahead value.
+     */
+    private static String memberFailurePath(String ownerPath, JsonParser parser) {
+        if (parser.currentToken() == JsonToken.PROPERTY_NAME) {
+            String name = parser.currentName();
+            if (name != null)
+                return child(ownerPath, name);
+        }
+        return ownerPath;
     }
 
     /**

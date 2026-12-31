@@ -591,6 +591,32 @@ final class SettingsJacksonAdapterTest {
     }
 
     /**
+     * Rejects a numeric lexeme past the owned 128-character limit at its exact multiplier member path
+     * without leaking Jackson exceptions.
+     *
+     * @param directory isolated directory for the overlong-number Settings source
+     * @throws IOException when the temporary Settings source cannot be written
+     */
+    @Test
+    void numericLexemeBeyondOwnedLimitIsRejectedThroughPairedReader(@TempDir Path directory) throws IOException {
+        Path source = directory.resolve("long-number-settings.json");
+        Files.writeString(source,
+                "{\"Defaults\":{},\"Multipliers\":{\"Long\":" + "1".repeat(129) + "},\"Inverted\":[]}",
+                StandardCharsets.UTF_8);
+
+        SettingsJacksonAdapter.SettingsFormatException exception = assertThrows(
+                SettingsJacksonAdapter.SettingsFormatException.class,
+                () -> SettingsJacksonAdapter.readPair(source, fixture("uunp.json")));
+
+        assertEquals("SETTINGS_RESOURCE_LIMIT", exception.code());
+        assertEquals(source.toString(), exception.source());
+        assertEquals("/Multipliers/Long", exception.path());
+        assertTrue(exception.line() > 0);
+        assertTrue(exception.column() > 0);
+        assertNull(exception.getCause());
+    }
+
+    /**
      * Rejects an oversized source from metadata before whole-file allocation can
      * surface an {@link OutOfMemoryError} outside the Settings diagnostic seam.
      *
@@ -615,6 +641,134 @@ final class SettingsJacksonAdapterTest {
         assertEquals("/", exception.path());
         assertEquals(1, exception.line());
         assertEquals(1, exception.column());
+    }
+
+    /**
+     * Rejects a sparse Settings Profile exactly one byte past the owned eight-MiB document limit through
+     * the paired reader seam without leaking Jackson exceptions.
+     *
+     * @param directory isolated directory for the exact-boundary sparse Settings source
+     * @throws IOException when the sparse source cannot be created
+     */
+    @Test
+    void documentOneByteBeyondSettingsLimitIsRejectedThroughPairedReader(@TempDir Path directory) throws IOException {
+        Path source = directory.resolve("exact-oversized-settings.json");
+        try (FileChannel channel = FileChannel.open(source, StandardOpenOption.CREATE_NEW,
+                StandardOpenOption.WRITE)) {
+            channel.position(JacksonJson.settingsMaximumDocumentBytes());
+            channel.write(ByteBuffer.wrap(new byte[]{0}));
+        }
+        assertEquals(JacksonJson.settingsMaximumDocumentBytes() + 1L, Files.size(source));
+
+        SettingsJacksonAdapter.SettingsFormatException exception = assertThrows(
+                SettingsJacksonAdapter.SettingsFormatException.class,
+                () -> SettingsJacksonAdapter.readPair(source, fixture("uunp.json")));
+
+        assertEquals("SETTINGS_RESOURCE_LIMIT", exception.code());
+        assertEquals(source.toString(), exception.source());
+        assertEquals("/", exception.path());
+        assertEquals(1, exception.line());
+        assertEquals(1, exception.column());
+        assertNull(exception.getCause());
+    }
+
+    /**
+     * Rejects a Settings Profile exceeding the owned 500,000-token limit while skipping an unknown root
+     * member, resolving one-based coordinates through {@code JacksonJson.bestLocation} without leaking Jackson.
+     *
+     * @param directory isolated directory for the over-token Settings source
+     * @throws IOException when the temporary Settings source cannot be written
+     */
+    @Test
+    void tokenCountBeyondSettingsLimitIsRejectedThroughPairedReader(@TempDir Path directory) throws IOException {
+        Path source = directory.resolve("too-many-tokens-settings.json");
+        Files.writeString(source,
+                "{\"Defaults\":{},\"Multipliers\":{},\"Inverted\":[],\"Future\":[" + "0,".repeat(500_000) + "0]}",
+                StandardCharsets.UTF_8);
+
+        SettingsJacksonAdapter.SettingsFormatException exception = assertThrows(
+                SettingsJacksonAdapter.SettingsFormatException.class,
+                () -> SettingsJacksonAdapter.readPair(source, fixture("uunp.json")));
+
+        assertEquals("SETTINGS_RESOURCE_LIMIT", exception.code());
+        assertEquals(source.toString(), exception.source());
+        assertEquals("/Future", exception.path());
+        assertTrue(exception.line() > 0);
+        assertTrue(exception.column() > 0);
+        assertNull(exception.getCause());
+    }
+
+    /**
+     * Rejects 4-byte supplementary UTF-8 text past the one-MiB byte limit even when its UTF-16 code-unit
+     * length stays within Jackson's decoded length bound, for both member names and inverted string values.
+     *
+     * @param directory isolated directory for the supplementary UTF-8 Settings sources
+     * @throws IOException when the temporary Settings sources cannot be written
+     */
+    @Test
+    void supplementaryUtf8TextBeyondOwnedLimitIsRejectedThroughPairedReader(@TempDir Path directory)
+            throws IOException {
+        String oversizedUtf8 = "😀".repeat(262_145);
+        assertTrue(oversizedUtf8.length() <= 1024 * 1024);
+        assertTrue(oversizedUtf8.getBytes(StandardCharsets.UTF_8).length > 1024 * 1024);
+
+        Path multiplierNameSource = directory.resolve("wide-multiplier-name-settings.json");
+        Files.writeString(multiplierNameSource,
+                "{\"Defaults\":{},\"Multipliers\":{\"" + oversizedUtf8 + "\":1},\"Inverted\":[]}",
+                StandardCharsets.UTF_8);
+
+        SettingsJacksonAdapter.SettingsFormatException memberFailure = assertThrows(
+                SettingsJacksonAdapter.SettingsFormatException.class,
+                () -> SettingsJacksonAdapter.readPair(multiplierNameSource, fixture("uunp.json")));
+
+        assertEquals("SETTINGS_RESOURCE_LIMIT", memberFailure.code());
+        assertEquals(multiplierNameSource.toString(), memberFailure.source());
+        assertEquals("/Multipliers", memberFailure.path());
+        assertTrue(memberFailure.line() > 0);
+        assertTrue(memberFailure.column() > 0);
+        assertNull(memberFailure.getCause());
+
+        Path invertedValueSource = directory.resolve("wide-inverted-value-settings.json");
+        Files.writeString(invertedValueSource,
+                "{\"Defaults\":{},\"Multipliers\":{},\"Inverted\":[\"" + oversizedUtf8 + "\"]}",
+                StandardCharsets.UTF_8);
+
+        SettingsJacksonAdapter.SettingsFormatException stringFailure = assertThrows(
+                SettingsJacksonAdapter.SettingsFormatException.class,
+                () -> SettingsJacksonAdapter.readPair(invertedValueSource, fixture("uunp.json")));
+
+        assertEquals("SETTINGS_RESOURCE_LIMIT", stringFailure.code());
+        assertEquals(invertedValueSource.toString(), stringFailure.source());
+        assertEquals("/Inverted/0", stringFailure.path());
+        assertTrue(stringFailure.line() > 0);
+        assertTrue(stringFailure.column() > 0);
+        assertNull(stringFailure.getCause());
+    }
+
+    /**
+     * Rejects trailing JSON tokens after one complete Settings Profile document at the root path without
+     * leaking Jackson exceptions.
+     *
+     * @param directory isolated directory for the trailing-data Settings source
+     * @throws IOException when the temporary Settings source cannot be written
+     */
+    @Test
+    void trailingDataAfterCompleteSettingsProfileIsRejectedThroughPairedReader(@TempDir Path directory)
+            throws IOException {
+        Path source = directory.resolve("trailing-data-settings.json");
+        Files.writeString(source, "{\"Defaults\":{},\"Multipliers\":{},\"Inverted\":[]} {}",
+                StandardCharsets.UTF_8);
+
+        SettingsJacksonAdapter.SettingsFormatException exception = assertThrows(
+                SettingsJacksonAdapter.SettingsFormatException.class,
+                () -> SettingsJacksonAdapter.readPair(source, fixture("uunp.json")));
+
+        assertEquals("SETTINGS_TRAILING_DATA", exception.code());
+        assertEquals(source.toString(), exception.source());
+        assertEquals("/", exception.path());
+        assertTrue(exception.line() > 0);
+        assertTrue(exception.column() > 0);
+        assertNull(exception.getCause());
     }
 
     /**
@@ -685,6 +839,44 @@ final class SettingsJacksonAdapterTest {
         assertEquals("SETTINGS_RESOURCE_LIMIT", multiplierFailure.code());
         assertEquals("SETTINGS_RESOURCE_LIMIT", invertedFailure.code());
         assertEquals("/Inverted/0", invertedFailure.path());
+    }
+
+    /**
+     * Rejects 4-byte supplementary UTF-8 slider names past the one-MiB UTF-8 byte limit on write across
+     * Defaults, Multipliers, and Inverted even while UTF-16 length remains within one MiB.
+     */
+    @Test
+    void writerRejectsSupplementaryUtf8SliderNamesBeyondOwnedByteLimit() {
+        String oversizedUtf8 = "😀".repeat(262_145);
+        assertTrue(oversizedUtf8.length() <= 1024 * 1024);
+        assertTrue(oversizedUtf8.getBytes(StandardCharsets.UTF_8).length > 1024 * 1024);
+        Settings.Profile empty = Settings.Profile.empty();
+        Settings.Profile oversizedDefault = new Settings.Profile(
+                Map.of(oversizedUtf8, new Settings.DefaultSliderValue(0f, 1f)), Map.of(), List.of());
+        Settings.Profile oversizedMultiplier = new Settings.Profile(
+                Map.of(), Map.of(oversizedUtf8, Float.valueOf(1f)), List.of());
+        Settings.Profile oversizedInverted = new Settings.Profile(
+                Map.of(), Map.of(), List.of(oversizedUtf8));
+
+        SettingsJacksonAdapter.SettingsFormatException defaultFailure = assertThrows(
+                SettingsJacksonAdapter.SettingsFormatException.class,
+                () -> SettingsJacksonAdapter.writePair(new Settings.Snapshot(oversizedDefault, empty)));
+        SettingsJacksonAdapter.SettingsFormatException multiplierFailure = assertThrows(
+                SettingsJacksonAdapter.SettingsFormatException.class,
+                () -> SettingsJacksonAdapter.writePair(new Settings.Snapshot(oversizedMultiplier, empty)));
+        SettingsJacksonAdapter.SettingsFormatException invertedFailure = assertThrows(
+                SettingsJacksonAdapter.SettingsFormatException.class,
+                () -> SettingsJacksonAdapter.writePair(new Settings.Snapshot(oversizedInverted, empty)));
+
+        assertEquals("SETTINGS_RESOURCE_LIMIT", defaultFailure.code());
+        assertEquals("/Defaults/" + oversizedUtf8, defaultFailure.path());
+        assertNull(defaultFailure.getCause());
+        assertEquals("SETTINGS_RESOURCE_LIMIT", multiplierFailure.code());
+        assertEquals("/Multipliers/" + oversizedUtf8, multiplierFailure.path());
+        assertNull(multiplierFailure.getCause());
+        assertEquals("SETTINGS_RESOURCE_LIMIT", invertedFailure.code());
+        assertEquals("/Inverted/0", invertedFailure.path());
+        assertNull(invertedFailure.getCause());
     }
 
     /**
