@@ -651,6 +651,7 @@ class OutputFeatureTest {
         JobCoordinator.Attempt retried = jobs.frame().attempt().orElseThrow();
         assertEquals(JobCoordinator.Lifecycle.COMPLETED, retried.lifecycle());
         assertEquals(failed.id(), retried.retryOf().orElseThrow());
+        assertEquals(List.of("Alpha -> original-destination.json"), retried.operation().sourceLabels());
     }
 
     /** A selected-BoS retry requires a new destination after its original Slider Preset identity is renamed. */
@@ -722,6 +723,8 @@ class OutputFeatureTest {
         assertArrayEquals(selected.getBytes(), Files.readAllBytes(uppercaseExtension));
         assertFalse(Files.exists(temporaryDirectory.resolve("chosen.JSON.json")));
         assertFalse(Files.exists(temporaryDirectory.resolve("templates.ini")));
+        assertEquals(List.of("Selected -> chosen.JSON"),
+                jobs.frame().attempt().orElseThrow().operation().sourceLabels());
 
         OutputFeature.ChooseExportFile second = assertInstanceOf(OutputFeature.ChooseExportFile.class,
                 feature.dispatch(new OutputFeature.ExportSelected()).effect().orElseThrow());
@@ -730,6 +733,38 @@ class OutputFeatureTest {
         worker.runNext();
 
         assertArrayEquals(selected.getBytes(), Files.readAllBytes(temporaryDirectory.resolve("extensionless.json")));
+        assertEquals(List.of("Selected -> extensionless.json"),
+                jobs.frame().attempt().orElseThrow().operation().sourceLabels());
+    }
+
+    /** Unsafe Windows filenames on selected BoS export defer validation to preflight and report OUTPUT_EXPORT_FAILED. */
+    @Test
+    void selectedBosExportWithUnsafeWindowsFilenameFailsThroughPreflight() {
+        Settings settings = SettingsTestSupport.installStandardOutput(
+                temporaryDirectory.resolve("settings"), Map.of(), List.of());
+        ManualExecutor worker = new ManualExecutor();
+        JobCoordinator jobs = coordinator(worker);
+        WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
+        projectFlow.apply(SliderPresetEdits.create("Selected"));
+        OutputFeature feature = new OutputFeature(projectFlow,
+                () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
+        feature.dispatch(new OutputFeature.Generate());
+        worker.runNext();
+        feature.dispatch(new OutputFeature.SelectTab(OutputFeature.Tab.BOS_JSON));
+
+        OutputFeature.ChooseExportFile chooser = assertInstanceOf(OutputFeature.ChooseExportFile.class,
+                feature.dispatch(new OutputFeature.ExportSelected()).effect().orElseThrow());
+        Path unsafeDestination = temporaryDirectory.resolve("CON");
+        assertTrue(feature.completeSelectedExport(chooser.token(), Optional.of(unsafeDestination)).accepted());
+        worker.runNext();
+
+        JobCoordinator.Attempt failed = jobs.frame().attempt().orElseThrow();
+        assertEquals(JobCoordinator.Lifecycle.FAILED, failed.lifecycle());
+        assertEquals(List.of("OUTPUT_EXPORT_FAILED"), failed.diagnostics().stream()
+                .map(JobCoordinator.Diagnostic::code).toList());
+        assertEquals(List.of("Selected -> CON.json"), failed.operation().sourceLabels());
+        assertTrue(failed.effectsCommitted().isEmpty());
     }
 
     /** Pending application shutdown refuses Export and ExportSelected before emitting any native chooser effect. */

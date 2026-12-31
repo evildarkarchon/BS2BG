@@ -5,6 +5,7 @@ import static com.asdasfa.jbs2bg.data.SettingsTestSupport.emptySnapshot;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -101,9 +102,6 @@ class ProjectOutputFormatterTest {
         assertEquals("AlphaTarget=Alpha" + newLine + "ZuluTarget=" + newLine
                         + "Dawnguard.esm|A2C94=" + newLine + "Skyrim.esm|123ABC=Zulu" + newLine,
                 output.getMorphsText());
-        assertEquals(Arrays.asList("Alpha", "Zulu"),
-                Arrays.asList(output.getTemplateLinesByPresetName().keySet().toArray(new String[0])));
-        assertEquals("Alpha=Scale@0.35:0.65", output.getTemplateLinesByPresetName().get("Alpha"));
         assertEquals(Arrays.asList("Alpha.json", "Zulu.json"),
                 output.getBosJsonArtifacts().stream().map(BosJsonArtifact::getFileName).toList());
 
@@ -328,8 +326,6 @@ class ProjectOutputFormatterTest {
 
         assertThrows(UnsupportedOperationException.class, () -> output.getArtifacts().clear());
         assertThrows(UnsupportedOperationException.class,
-                () -> output.getTemplateLinesByPresetName().put("Injected", "Injected="));
-        assertThrows(UnsupportedOperationException.class,
                 () -> output.getBosJsonArtifacts().clear());
         assertThrows(UnsupportedOperationException.class,
                 () -> output.getCustomMorphTargetsWithoutPresets().clear());
@@ -354,5 +350,88 @@ class ProjectOutputFormatterTest {
                 exposed[0] ^= 0x7f;
             assertArrayEquals(expected, artifact.getBytes());
         }
+    }
+
+    /** INI artifacts expose their filename as display label and share owned UTF-8 bytes safely across retargeting. */
+    @Test
+    void iniArtifactsExposeDisplayLabelAndShareDefensivelyOwnedBytesAcrossRetargeting() {
+        ProjectGeneratedOutput output = ProjectOutputFormatter.generate(populatedSession().getSnapshot(),
+                emptySnapshot(), false);
+        OutputArtifact templates = output.getTemplatesArtifact();
+        OutputArtifact morphs = output.getMorphsArtifact();
+        byte[] expectedTemplatesBytes = templates.getText().getBytes(StandardCharsets.UTF_8);
+
+        assertEquals("templates.ini", templates.getDisplayLabel());
+        assertEquals("morphs.ini", morphs.getDisplayLabel());
+        assertThrows(NullPointerException.class, () -> templates.withFileName(null));
+        assertSame(templates, templates.withFileName("templates.ini"));
+
+        OutputArtifact retargeted = templates.withFileName("custom.ini");
+        assertNotSame(templates, retargeted);
+        assertEquals("custom.ini", retargeted.getFileName());
+        assertEquals("custom.ini", retargeted.getDisplayLabel());
+        assertEquals("templates.ini", templates.getFileName());
+        assertEquals("templates.ini", templates.getDisplayLabel());
+
+        OutputArtifact caseChanged = templates.withFileName("TEMPLATES.INI");
+        assertNotSame(templates, caseChanged);
+        assertEquals("TEMPLATES.INI", caseChanged.getFileName());
+        assertEquals("TEMPLATES.INI", caseChanged.getDisplayLabel());
+
+        // Raw Windows leaf validation is intentionally deferred to OutputArtifactPublisher preflight.
+        OutputArtifact deferredUnsafe = templates.withFileName("CON.ini");
+        assertEquals("CON.ini", deferredUnsafe.getFileName());
+        assertEquals("CON.ini", deferredUnsafe.getDisplayLabel());
+
+        byte[] originalCopy = templates.getBytes();
+        byte[] retargetedCopy = retargeted.getBytes();
+        originalCopy[0] ^= 0x7f;
+        retargetedCopy[0] ^= 0x3f;
+        assertArrayEquals(expectedTemplatesBytes, templates.getBytes());
+        assertArrayEquals(expectedTemplatesBytes, retargeted.getBytes());
+        assertEquals(templates.getText(), retargeted.getText());
+    }
+
+    /** BoS artifacts expose escaped display labels, return BosJsonArtifact covariantly, and isolate defensive copies. */
+    @Test
+    void bosArtifactsExposeEscapedDisplayLabelsCovariantRetargetingAndByteIsolation() {
+        ProjectSnapshot snapshot = new ProjectSnapshot(Arrays.asList(
+                new SliderPresetSnapshot("Alpha", false, List.of(choice("Scale", true, 20, 80, 25, 75))),
+                new SliderPresetSnapshot("Line\nBreak\r\t\u0007", false, Collections.emptyList())),
+                Collections.emptyList(), Collections.emptyList(), Optional.empty(), true,
+                ProjectLifecycleStatus.UNTITLED);
+        ProjectGeneratedOutput output = ProjectOutputFormatter.generate(snapshot, emptySnapshot(), false);
+        BosJsonArtifact alpha = artifactNamed(output, "Alpha.json");
+        BosJsonArtifact control = artifactNamed(output, "Line%0ABreak%0D%09%07.json");
+        byte[] expectedAlphaBytes = alpha.getText().getBytes(StandardCharsets.UTF_8);
+
+        assertEquals("Alpha -> Alpha.json", alpha.getDisplayLabel());
+        assertThrows(NullPointerException.class, () -> alpha.withFileName(null));
+        assertSame(alpha, alpha.withFileName("Alpha.json"));
+
+        BosJsonArtifact retargeted = alpha.withFileName("chosen.JSON");
+        assertNotSame(alpha, retargeted);
+        assertEquals("Alpha", retargeted.getSliderPresetName());
+        assertEquals("chosen.JSON", retargeted.getFileName());
+        assertEquals("Alpha -> chosen.JSON", retargeted.getDisplayLabel());
+        assertEquals("Alpha.json", alpha.getFileName());
+        assertEquals("Alpha -> Alpha.json", alpha.getDisplayLabel());
+
+        BosJsonArtifact deferredUnsafe = alpha.withFileName("CON.json");
+        assertEquals("CON.json", deferredUnsafe.getFileName());
+        assertEquals("Alpha -> CON.json", deferredUnsafe.getDisplayLabel());
+
+        byte[] originalCopy = alpha.getBytes();
+        byte[] retargetedCopy = retargeted.getBytes();
+        originalCopy[0] ^= 0x7f;
+        retargetedCopy[0] ^= 0x3f;
+        assertArrayEquals(expectedAlphaBytes, alpha.getBytes());
+        assertArrayEquals(expectedAlphaBytes, retargeted.getBytes());
+        assertEquals(alpha.getText(), retargeted.getText());
+
+        assertEquals("Line\\nBreak\\r\\t\\u0007 -> Line%0ABreak%0D%09%07.json", control.getDisplayLabel());
+        BosJsonArtifact retargetedControl = control.withFileName("bad\nleaf\r\t\u0007.json");
+        assertEquals("Line\\nBreak\\r\\t\\u0007 -> bad\\nleaf\\r\\t\\u0007.json",
+                retargetedControl.getDisplayLabel());
     }
 }
