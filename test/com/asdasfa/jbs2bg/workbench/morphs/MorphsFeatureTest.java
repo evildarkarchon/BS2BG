@@ -3,7 +3,9 @@ package com.asdasfa.jbs2bg.workbench.morphs;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -11,18 +13,24 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 import com.asdasfa.jbs2bg.filtering.NameIdentity;
-import com.asdasfa.jbs2bg.project.NpcMorphAssignmentIdentity;
-import com.asdasfa.jbs2bg.project.NpcMorphAssignmentEdits;
 import com.asdasfa.jbs2bg.project.CustomMorphTargetEdits;
+import com.asdasfa.jbs2bg.project.CustomMorphTargetSnapshot;
+import com.asdasfa.jbs2bg.project.NpcMorphAssignmentEdits;
+import com.asdasfa.jbs2bg.project.NpcMorphAssignmentIdentity;
+import com.asdasfa.jbs2bg.project.NpcMorphAssignmentSnapshot;
 import com.asdasfa.jbs2bg.project.ProjectDiagnosticCodes;
 import com.asdasfa.jbs2bg.project.ProjectSessions;
 import com.asdasfa.jbs2bg.project.SliderPresetEdits;
+import com.asdasfa.jbs2bg.project.SliderPresetSnapshot;
 import com.asdasfa.jbs2bg.workbench.WorkbenchProjectFlow;
 
 import static com.asdasfa.jbs2bg.data.SettingsTestSupport.emptySettings;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MorphsFeatureTest {
@@ -205,12 +213,19 @@ class MorphsFeatureTest {
         assertEquals(MorphsFeature.OutcomeKind.CHANGED, created.outcomeKind());
         assertTrue(created.frame().selection().isEmpty());
         assertEquals(identity, created.frame().npcSelection().orElseThrow());
-        assertEquals("Lydia", created.frame().npcEditor().orElseThrow().npc().getDisplayName());
-        assertEquals("A2C94", created.frame().npcEditor().orElseThrow().npc().getFormId());
+        MorphsFeature.SelectedOwner.NpcMorphAssignment createdOwner =
+                assertInstanceOf(MorphsFeature.SelectedOwner.NpcMorphAssignment.class,
+                        created.frame().editor().orElseThrow().owner());
+        assertEquals("Lydia", createdOwner.npc().getDisplayName());
+        assertEquals("A2C94", createdOwner.npc().getFormId());
         assertTrue(targetSelected.frame().npcSelection().isEmpty());
         assertEquals(NameIdentity.of("Lydia"), targetSelected.frame().selection().orElseThrow());
+        assertInstanceOf(MorphsFeature.SelectedOwner.CustomMorphTarget.class,
+                targetSelected.frame().editor().orElseThrow().owner());
         assertTrue(npcSelected.frame().selection().isEmpty());
         assertEquals(identity, npcSelected.frame().npcSelection().orElseThrow());
+        assertInstanceOf(MorphsFeature.SelectedOwner.NpcMorphAssignment.class,
+                npcSelected.frame().editor().orElseThrow().owner());
     }
 
     /** NPC filtering and ordering preserve a visible plugin/editor identity even when display names repeat. */
@@ -271,17 +286,17 @@ class MorphsFeatureTest {
         projectFlow.apply(SliderPresetEdits.delete("Gamma"));
         MorphsFeature.Update removed = feature.acceptProjectFrame(projectFlow.frame(), false);
 
-        assertEquals(List.of("Alpha"), assigned.frame().npcEditor().orElseThrow().assignedPresets().stream()
+        assertEquals(List.of("Alpha"), assigned.frame().editor().orElseThrow().assignedPresets().stream()
                 .map(preset -> preset.getName()).toList());
         assertEquals(ProjectDiagnosticCodes.SLIDER_PRESET_NOT_FOUND,
                 rejected.frame().diagnostics().getFirst().getCode());
-        assertEquals(List.of("Alpha"), rejected.frame().npcEditor().orElseThrow().assignedPresets().stream()
+        assertEquals(List.of("Alpha"), rejected.frame().editor().orElseThrow().assignedPresets().stream()
                 .map(preset -> preset.getName()).toList());
         assertEquals(identity, renamed.frame().npcSelection().orElseThrow());
-        assertEquals(List.of("Gamma"), renamed.frame().npcEditor().orElseThrow().assignedPresets().stream()
+        assertEquals(List.of("Gamma"), renamed.frame().editor().orElseThrow().assignedPresets().stream()
                 .map(preset -> preset.getName()).toList());
-        assertTrue(renamed.frame().npcEditor().orElseThrow().assignedSelection().isEmpty());
-        assertTrue(removed.frame().npcEditor().orElseThrow().assignedPresets().isEmpty());
+        assertTrue(renamed.frame().editor().orElseThrow().assignedSelection().isEmpty());
+        assertTrue(removed.frame().editor().orElseThrow().assignedPresets().isEmpty());
     }
 
     /** A filtered clear captures plugin/editor identities and cannot remove a later matching NPC. */
@@ -382,7 +397,7 @@ class MorphsFeatureTest {
                 Clock.fixed(Instant.parse("2026-09-02T12:00:00Z"), ZoneOffset.UTC), new Random(107L));
 
         MorphsFeature.Update created = feature.dispatch(new MorphsFeature.Create("All|Female"));
-        List<String> assignments = created.frame().editor().orElseThrow().target().getSliderPresetNames();
+        List<String> assignments = created.frame().editor().orElseThrow().owner().sliderPresetNames();
 
         assertEquals(1, assignments.size());
         assertTrue(Set.of("Alpha", "Beta").contains(assignments.getFirst()));
@@ -584,7 +599,7 @@ class MorphsFeatureTest {
         assertTrue(toLydia.frame().selection().isEmpty());
         assertEquals(new NpcMorphAssignmentIdentity("Skyrim.esm", "HousecarlWhiterun"),
                 toLydia.frame().npcSelection().orElseThrow());
-        assertTrue(toLydia.frame().npcEditor().orElseThrow().assignedSelection().isEmpty());
+        assertTrue(toLydia.frame().editor().orElseThrow().assignedSelection().isEmpty());
         assertEquals(rejected.frame().diagnostics(), toLydia.frame().diagnostics());
 
         MorphsFeature.Update npcMiss = feature.dispatch(new MorphsFeature.NpcTypeAhead('z'));
@@ -668,5 +683,226 @@ class MorphsFeatureTest {
                 .map(target -> target.getName()).toList());
         assertTrue(removed.frame().selection().isEmpty());
         assertTrue(feature.dispatch(new MorphsFeature.ClearSelection()).accepted());
+    }
+
+    /**
+     * SelectedOwner centralizes logical identity, assigned preset inspection, and all four relationship ProjectEdit
+     * builders across both owner kinds, while SelectedEditor enforces null-safety and defensive list ownership.
+     */
+    @Test
+    void selectedOwnerAndSelectedEditorEnforceInvariantsAndBuildRelationshipEdits() {
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSessions.create(emptySettings()));
+        flow.apply(SliderPresetEdits.create("Alpha"));
+        flow.apply(SliderPresetEdits.create("Beta"));
+        flow.apply(CustomMorphTargetEdits.create("All|Female"));
+        flow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",
+                "NordRace", "000A2C94"));
+        CustomMorphTargetSnapshot targetSnapshot = flow.frame().snapshot().getCustomMorphTargets().getFirst();
+        NpcMorphAssignmentSnapshot npcSnapshot = flow.frame().snapshot().getNpcMorphAssignments().getFirst();
+        SliderPresetSnapshot alpha = flow.frame().snapshot().getSliderPresets().getFirst();
+        SliderPresetSnapshot beta = flow.frame().snapshot().getSliderPresets().get(1);
+
+        assertThrows(NullPointerException.class, () -> new MorphsFeature.SelectedOwner.CustomMorphTarget(null));
+        assertThrows(NullPointerException.class, () -> new MorphsFeature.SelectedOwner.NpcMorphAssignment(null));
+
+        MorphsFeature.SelectedOwner targetOwner = new MorphsFeature.SelectedOwner.CustomMorphTarget(targetSnapshot);
+        MorphsFeature.SelectedOwner npcOwner = new MorphsFeature.SelectedOwner.NpcMorphAssignment(npcSnapshot);
+
+        assertEquals(NameIdentity.of("all|female"), targetOwner.identity());
+        assertEquals(new NpcMorphAssignmentIdentity("SKYRIM.ESM", "housecarlwhiterun"), npcOwner.identity());
+        assertNotEquals(targetOwner.identity(), npcOwner.identity());
+        assertTrue(targetOwner.sliderPresetNames().isEmpty());
+        assertTrue(npcOwner.sliderPresetNames().isEmpty());
+
+        flow.apply(targetOwner.addSliderPreset("Alpha"));
+        assertEquals(List.of("Alpha"),
+                flow.frame().snapshot().getCustomMorphTargets().getFirst().getSliderPresetNames());
+        flow.apply(targetOwner.addSliderPresets(List.of("Alpha", "Beta")));
+        assertEquals(List.of("Alpha", "Beta"),
+                flow.frame().snapshot().getCustomMorphTargets().getFirst().getSliderPresetNames());
+        flow.apply(targetOwner.removeSliderPreset("Alpha"));
+        assertEquals(List.of("Beta"),
+                flow.frame().snapshot().getCustomMorphTargets().getFirst().getSliderPresetNames());
+        flow.apply(targetOwner.clearSliderPresets());
+        assertTrue(flow.frame().snapshot().getCustomMorphTargets().getFirst().getSliderPresetNames().isEmpty());
+
+        flow.apply(npcOwner.addSliderPreset("Alpha"));
+        assertEquals(List.of("Alpha"),
+                flow.frame().snapshot().getNpcMorphAssignments().getFirst().getSliderPresetNames());
+        flow.apply(npcOwner.addSliderPresets(List.of("Alpha", "Beta")));
+        assertEquals(List.of("Alpha", "Beta"),
+                flow.frame().snapshot().getNpcMorphAssignments().getFirst().getSliderPresetNames());
+        flow.apply(npcOwner.removeSliderPreset("Alpha"));
+        assertEquals(List.of("Beta"),
+                flow.frame().snapshot().getNpcMorphAssignments().getFirst().getSliderPresetNames());
+        flow.apply(npcOwner.clearSliderPresets());
+        assertTrue(flow.frame().snapshot().getNpcMorphAssignments().getFirst().getSliderPresetNames().isEmpty());
+
+        // Refresh owner snapshots to confirm identity remains equal across distinct snapshot instances.
+        flow.apply(targetOwner.addSliderPreset("Alpha"));
+        MorphsFeature.SelectedOwner refreshedTarget = new MorphsFeature.SelectedOwner.CustomMorphTarget(
+                flow.frame().snapshot().getCustomMorphTargets().getFirst());
+        assertEquals(targetOwner.identity(), refreshedTarget.identity());
+        assertEquals(List.of("Alpha"), refreshedTarget.sliderPresetNames());
+
+        List<SliderPresetSnapshot> mutableAssigned = new ArrayList<>(List.of(alpha));
+        List<SliderPresetSnapshot> mutableAvailable = new ArrayList<>(List.of(beta));
+        MorphsFeature.SelectedEditor editor = new MorphsFeature.SelectedEditor(
+                refreshedTarget, mutableAssigned, mutableAvailable, Optional.of(NameIdentity.of("Alpha")));
+        mutableAssigned.clear();
+        mutableAvailable.clear();
+        assertEquals(1, editor.assignedPresets().size());
+        assertEquals(1, editor.availablePresets().size());
+        assertThrows(UnsupportedOperationException.class, () -> editor.assignedPresets().add(beta));
+        assertThrows(UnsupportedOperationException.class, () -> editor.availablePresets().add(alpha));
+        assertThrows(NullPointerException.class,
+                () -> new MorphsFeature.SelectedEditor(null, List.of(), List.of(), Optional.empty()));
+        assertThrows(NullPointerException.class,
+                () -> new MorphsFeature.SelectedEditor(refreshedTarget, null, List.of(), Optional.empty()));
+        assertThrows(NullPointerException.class,
+                () -> new MorphsFeature.SelectedEditor(refreshedTarget, List.of(), null, Optional.empty()));
+        assertThrows(NullPointerException.class,
+                () -> new MorphsFeature.SelectedEditor(refreshedTarget, List.of(), List.of(), null));
+    }
+
+    /**
+     * Frame carries one canonical SelectedEditor and derives selection() and npcSelection() directly from it,
+     * keeping both catalog selections structurally mutually exclusive across every transition.
+     */
+    @Test
+    void frameDerivesSelectionsFromSingleCanonicalSelectedEditor() {
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSessions.create(emptySettings()));
+        flow.apply(SliderPresetEdits.create("Alpha"));
+        flow.apply(CustomMorphTargetEdits.create("All|Female", List.of("Alpha")));
+        flow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",
+                "NordRace", "000A2C94"));
+        CustomMorphTargetSnapshot targetSnapshot = flow.frame().snapshot().getCustomMorphTargets().getFirst();
+        NpcMorphAssignmentSnapshot npcSnapshot = flow.frame().snapshot().getNpcMorphAssignments().getFirst();
+        SliderPresetSnapshot alpha = flow.frame().snapshot().getSliderPresets().getFirst();
+        NpcMorphAssignmentIdentity lydiaId = new NpcMorphAssignmentIdentity("Skyrim.esm", "HousecarlWhiterun");
+
+        MorphsFeature.SelectedEditor targetEditor = new MorphsFeature.SelectedEditor(
+                new MorphsFeature.SelectedOwner.CustomMorphTarget(targetSnapshot),
+                List.of(alpha), List.of(), Optional.empty());
+        MorphsFeature.SelectedEditor npcEditor = new MorphsFeature.SelectedEditor(
+                new MorphsFeature.SelectedOwner.NpcMorphAssignment(npcSnapshot),
+                List.of(), List.of(alpha), Optional.empty());
+
+        MorphsFeature.Frame emptyFrame = new MorphsFeature.Frame(1L, 1L, List.of(targetSnapshot), "",
+                MorphsFeature.SortOrder.NAME_ASCENDING, Optional.empty(), MorphsFeature.OutcomeKind.NONE, List.of(),
+                List.of(npcSnapshot), "", MorphsFeature.NpcSortOrder.DISPLAY_NAME_ASCENDING);
+        MorphsFeature.Frame targetFrame = new MorphsFeature.Frame(2L, 1L, List.of(targetSnapshot), "",
+                MorphsFeature.SortOrder.NAME_ASCENDING, Optional.of(targetEditor), MorphsFeature.OutcomeKind.NONE,
+                List.of(), List.of(npcSnapshot), "", MorphsFeature.NpcSortOrder.DISPLAY_NAME_ASCENDING);
+        MorphsFeature.Frame npcFrame = new MorphsFeature.Frame(3L, 1L, List.of(targetSnapshot), "",
+                MorphsFeature.SortOrder.NAME_ASCENDING, Optional.of(npcEditor), MorphsFeature.OutcomeKind.NONE,
+                List.of(), List.of(npcSnapshot), "", MorphsFeature.NpcSortOrder.DISPLAY_NAME_ASCENDING);
+
+        assertTrue(emptyFrame.editor().isEmpty());
+        assertTrue(emptyFrame.selection().isEmpty());
+        assertTrue(emptyFrame.npcSelection().isEmpty());
+
+        assertEquals(Optional.of(NameIdentity.of("All|Female")), targetFrame.selection());
+        assertTrue(targetFrame.npcSelection().isEmpty());
+
+        assertTrue(npcFrame.selection().isEmpty());
+        assertEquals(Optional.of(lydiaId), npcFrame.npcSelection());
+
+        MorphsFeature feature = new MorphsFeature(flow,
+                Clock.fixed(Instant.parse("2026-09-02T12:00:00Z"), ZoneOffset.UTC));
+        MorphsFeature.Update selectedTarget = feature.dispatch(new MorphsFeature.Select(NameIdentity.of("All|Female")));
+        assertEquals(Optional.of(NameIdentity.of("All|Female")), selectedTarget.frame().selection());
+        assertTrue(selectedTarget.frame().npcSelection().isEmpty());
+        assertEquals(NameIdentity.of("All|Female"), selectedTarget.frame().editor().orElseThrow().owner().identity());
+
+        feature.dispatch(new MorphsFeature.SelectAssignedSliderPreset(NameIdentity.of("Alpha")));
+        MorphsFeature.Update sameTargetAgain = feature.dispatch(
+                new MorphsFeature.Select(NameIdentity.of("all|female")));
+        assertEquals(Optional.of(NameIdentity.of("Alpha")),
+                sameTargetAgain.frame().editor().orElseThrow().assignedSelection());
+
+        MorphsFeature.Update switchedToNpc = feature.dispatch(new MorphsFeature.SelectNpc(lydiaId));
+        assertTrue(switchedToNpc.frame().selection().isEmpty());
+        assertEquals(Optional.of(lydiaId), switchedToNpc.frame().npcSelection());
+        assertEquals(lydiaId, switchedToNpc.frame().editor().orElseThrow().owner().identity());
+        assertTrue(switchedToNpc.frame().editor().orElseThrow().assignedSelection().isEmpty());
+
+        // Project replacement (resetSelection = true) clears owner and assigned selection together.
+        WorkbenchProjectFlow replacementFlow = new WorkbenchProjectFlow("BS2BG Preview",
+                ProjectSessions.create(emptySettings()));
+        replacementFlow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",
+                "NordRace", "000A2C94"));
+        replacementFlow.apply(SliderPresetEdits.create("Beta"));
+        MorphsFeature.Update reset = feature.acceptProjectFrame(replacementFlow.frame(), true);
+        assertTrue(reset.frame().editor().isEmpty());
+        assertTrue(reset.frame().selection().isEmpty());
+        assertTrue(reset.frame().npcSelection().isEmpty());
+    }
+
+    /**
+     * NPC Morph Assignment owners share the same Slider Preset relationship lifecycle as Custom Morph Targets
+     * through SelectedEditor: assign all, select/clear assigned selection, confirmed removal, and confirmed clear.
+     */
+    @Test
+    void managesAllNpcRelationshipsThroughUnifiedSelectedOwnerFlow() {
+        WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
+                ProjectSessions.create(emptySettings()));
+        projectFlow.apply(SliderPresetEdits.create("Alpha"));
+        projectFlow.apply(SliderPresetEdits.create("Beta"));
+        projectFlow.apply(SliderPresetEdits.create("Gamma"));
+        projectFlow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",
+                "NordRace", "000A2C94"));
+        NpcMorphAssignmentIdentity lydia = new NpcMorphAssignmentIdentity("Skyrim.esm", "HousecarlWhiterun");
+        MorphsFeature feature = new MorphsFeature(projectFlow,
+                Clock.fixed(Instant.parse("2026-09-02T12:00:00Z"), ZoneOffset.UTC));
+
+        // Without any selected owner, relationship intents are refused.
+        assertFalse(feature.dispatch(new MorphsFeature.AssignSliderPreset(NameIdentity.of("Alpha"))).accepted());
+        assertFalse(feature.dispatch(new MorphsFeature.AssignAllSliderPresets()).accepted());
+        assertFalse(feature.dispatch(new MorphsFeature.SelectAssignedSliderPreset(NameIdentity.of("Alpha"))).accepted());
+        assertFalse(feature.dispatch(new MorphsFeature.RemoveAssignedSliderPreset()).accepted());
+        assertFalse(feature.dispatch(new MorphsFeature.RequestClearAssignments()).accepted());
+
+        feature.dispatch(new MorphsFeature.SelectNpc(lydia));
+        assertFalse(feature.dispatch(new MorphsFeature.RequestClearAssignments()).accepted());
+        assertFalse(feature.dispatch(new MorphsFeature.RemoveAssignedSliderPreset()).accepted());
+
+        MorphsFeature.Update assignedAll = feature.dispatch(new MorphsFeature.AssignAllSliderPresets());
+        MorphsFeature.SelectedEditor afterAssignAll = assignedAll.frame().editor().orElseThrow();
+        assertInstanceOf(MorphsFeature.SelectedOwner.NpcMorphAssignment.class, afterAssignAll.owner());
+        assertEquals(List.of("Alpha", "Beta", "Gamma"),
+                afterAssignAll.assignedPresets().stream().map(SliderPresetSnapshot::getName).toList());
+        assertTrue(afterAssignAll.availablePresets().isEmpty());
+
+        MorphsFeature.Update selectedAssigned = feature.dispatch(
+                new MorphsFeature.SelectAssignedSliderPreset(NameIdentity.of("Beta")));
+        assertEquals(Optional.of(NameIdentity.of("Beta")),
+                selectedAssigned.frame().editor().orElseThrow().assignedSelection());
+
+        MorphsFeature.Update clearedAssignedSelection = feature.dispatch(
+                new MorphsFeature.ClearAssignedSliderPresetSelection());
+        assertTrue(clearedAssignedSelection.accepted());
+        assertTrue(clearedAssignedSelection.frame().editor().orElseThrow().assignedSelection().isEmpty());
+
+        feature.dispatch(new MorphsFeature.SelectAssignedSliderPreset(NameIdentity.of("Beta")));
+        MorphsFeature.Update removeRequest = feature.dispatch(new MorphsFeature.RemoveAssignedSliderPreset());
+        MorphsFeature.Effect removeEffect = removeRequest.effect().orElseThrow();
+        assertEquals(MorphsFeature.EffectKind.CONFIRM_REMOVE_ASSIGNMENT, removeEffect.kind());
+        assertEquals("Remove Beta from Lydia (Skyrim.esm/HousecarlWhiterun)?", removeEffect.message());
+        MorphsFeature.Update afterRemove = feature.respond(removeEffect.token(), true);
+        assertEquals(List.of("Alpha", "Gamma"), afterRemove.frame().editor().orElseThrow().assignedPresets().stream()
+                .map(SliderPresetSnapshot::getName).toList());
+        assertEquals(List.of("Beta"), afterRemove.frame().editor().orElseThrow().availablePresets().stream()
+                .map(SliderPresetSnapshot::getName).toList());
+        assertTrue(afterRemove.frame().editor().orElseThrow().assignedSelection().isEmpty());
+
+        MorphsFeature.Update clearRequest = feature.dispatch(new MorphsFeature.RequestClearAssignments());
+        MorphsFeature.Effect clearEffect = clearRequest.effect().orElseThrow();
+        assertEquals(MorphsFeature.EffectKind.CONFIRM_CLEAR_ASSIGNMENTS, clearEffect.kind());
+        assertEquals("Remove every Slider Preset from Lydia (Skyrim.esm/HousecarlWhiterun)?", clearEffect.message());
+        MorphsFeature.Update afterClear = feature.respond(clearEffect.token(), true);
+        assertTrue(afterClear.frame().editor().orElseThrow().assignedPresets().isEmpty());
+        assertEquals(List.of("Alpha", "Beta", "Gamma"), afterClear.frame().editor().orElseThrow().availablePresets()
+                .stream().map(SliderPresetSnapshot::getName).toList());
     }
 }

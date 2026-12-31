@@ -60,6 +60,8 @@ class MorphsAreaTest extends AreaTest<MorphsArea> {
     private final List<Parent> satelliteRoots = new ArrayList<>();
     // The dismiss actions of the registrations still open; the shell would re-theme and dismiss exactly these.
     private final List<Runnable> openSatellites = new ArrayList<>();
+    // The hosted MorphsFeature, retained so tests can drive non-replacement Project refreshes as the shell does.
+    private MorphsFeature feature;
 
     /**
      * Builds the feature, the shared portrait viewer and the UIA list helper the shell would, and loads the Area
@@ -67,7 +69,7 @@ class MorphsAreaTest extends AreaTest<MorphsArea> {
      */
     @Override
     protected AreaLoader.Loaded<MorphsArea> load(Collaborators collaborators) {
-        MorphsFeature feature = new MorphsFeature(collaborators.flow(), collaborators.clock());
+        feature = new MorphsFeature(collaborators.flow(), collaborators.clock());
         WorkbenchSatellites satellites = (root, dismiss) -> {
             satelliteRoots.add(root);
             openSatellites.add(dismiss);
@@ -958,6 +960,91 @@ class MorphsAreaTest extends AreaTest<MorphsArea> {
             assertNull(first.queryAccessibleAttribute(AccessibleAttribute.LABELED_BY),
                     "the detached node must no longer claim the label");
             assertEquals(List.of("Alpha"), second.getItems().stream().map(SliderPresetSnapshot::getName).toList());
+        });
+    }
+
+    /**
+     * An uncommitted choice in the Available Slider Preset dropdown survives same-owner Project refreshes (even when
+     * the owner or Slider Preset receives a new snapshot instance) while clearing when switching owners or clearing
+     * selection.
+     */
+    @Test
+    void availableSliderPresetChoiceSurvivesSameOwnerRefreshAndClearsOnOwnerChangeOrDeselection() throws Exception {
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture().newSession());
+        flow.apply(SliderPresetEdits.create("Alpha"));
+        flow.apply(SliderPresetEdits.create("Beta"));
+        flow.apply(SliderPresetEdits.create("Gamma"));
+        flow.apply(CustomMorphTargetEdits.create("Existing"));
+        flow.apply(CustomMorphTargetEdits.create("Other"));
+        NpcMorphAssignmentIdentity lydia = new NpcMorphAssignmentIdentity("Skyrim.esm", "Lydia01");
+        flow.apply(NpcMorphAssignmentEdits.create("Lydia", lydia.getPluginName(), lydia.getEditorId(),
+                "NordRace", "000001"));
+
+        FxTestToolkit.runOnFxThread(() -> {
+            MorphsArea area = host(flow).module();
+            try {
+                ListView<CustomMorphTargetSnapshot> targets = area.customMorphTargetListNode();
+                ListView<NpcMorphAssignmentSnapshot> npcs = area.npcMorphAssignmentListNode();
+                ComboBox<SliderPresetSnapshot> available = hosted().node("availableMorphSliderPreset");
+                Button assign = hosted().node("assignMorphSliderPresetButton");
+
+                targets.getSelectionModel().select(targets.getItems().stream()
+                        .filter(target -> target.getName().equals("Existing")).findFirst().orElseThrow());
+                SliderPresetSnapshot initialBeta = available.getItems().stream()
+                        .filter(preset -> preset.getName().equals("Beta")).findFirst().orElseThrow();
+                available.setValue(initialBeta);
+                available.fireEvent(new ActionEvent());
+                assertSame(initialBeta, available.getValue());
+                assertFalse(assign.isDisabled());
+
+                // Same-owner refresh with a fresh owner snapshot and shrunk available list keeps Beta selected.
+                flow.apply(CustomMorphTargetEdits.addSliderPreset("Existing", "Alpha"));
+                feature.acceptProjectFrame(flow.frame(), false);
+                hosted().renderContext();
+                assertNotNull(available.getValue());
+                assertEquals("Beta", available.getValue().getName());
+                assertFalse(assign.isDisabled());
+
+                // Same-owner refresh replacing Beta's own snapshot instance retains the refreshed live snapshot.
+                flow.apply(SliderPresetEdits.setUunp("Beta", true));
+                feature.acceptProjectFrame(flow.frame(), false);
+                hosted().renderContext();
+                SliderPresetSnapshot refreshedBeta = available.getItems().stream()
+                        .filter(preset -> preset.getName().equals("Beta")).findFirst().orElseThrow();
+                assertNotSame(initialBeta, refreshedBeta);
+                assertSame(refreshedBeta, available.getValue(),
+                        "same-owner refresh must keep the uncommitted choice pointing at the live preset snapshot");
+                assertFalse(assign.isDisabled());
+
+                // Switching to another Custom Morph Target clears the uncommitted choice.
+                targets.getSelectionModel().select(targets.getItems().stream()
+                        .filter(target -> target.getName().equals("Other")).findFirst().orElseThrow());
+                assertNull(available.getValue());
+                assertTrue(assign.isDisabled());
+
+                // Switching from a Custom Morph Target to an NPC Morph Assignment clears the uncommitted choice.
+                available.setValue(refreshedBeta);
+                available.fireEvent(new ActionEvent());
+                npcs.getSelectionModel().selectFirst();
+                assertNull(available.getValue());
+                assertTrue(assign.isDisabled());
+
+                // Same-owner refresh for the selected NPC retains the uncommitted choice.
+                available.setValue(refreshedBeta);
+                available.fireEvent(new ActionEvent());
+                flow.apply(NpcMorphAssignmentEdits.addSliderPreset(lydia, "Alpha"));
+                feature.acceptProjectFrame(flow.frame(), false);
+                hosted().renderContext();
+                assertSame(refreshedBeta, available.getValue());
+                assertFalse(assign.isDisabled());
+
+                // Clearing selection clears the uncommitted choice.
+                assertTrue(area.escape());
+                assertNull(available.getValue());
+                assertTrue(assign.isDisabled());
+            } finally {
+                hosted().stage().close();
+            }
         });
     }
 
