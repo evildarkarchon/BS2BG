@@ -160,7 +160,7 @@ public final class DispatchPipeline {
      * @return the action the user chose
      */
     public WorkbenchFeedback.DialogAction confirm(WorkbenchFeedback.DialogSpec spec) {
-        return roundTrip(spec, () -> dialogs.confirm(spec), Function.identity());
+        return roundTrip(spec, () -> dialogs.confirm(spec));
     }
 
     /**
@@ -170,29 +170,22 @@ public final class DispatchPipeline {
      * @return the action the user chose
      */
     public WorkbenchFeedback.DialogAction fail(WorkbenchFeedback.DialogSpec spec) {
-        return roundTrip(spec, () -> dialogs.fail(spec), Function.identity());
+        return roundTrip(spec, () -> dialogs.fail(spec));
     }
 
     /**
-     * Runs the dialog round-trip around a platform completion whose result is richer than a dialog action, such as a
-     * Project confirmation that returns a Project response. The pending dialog is rendered before the platform is
-     * asked, and the answer is rendered before the result is returned.
-     *
-     * @param spec     dialog to publish as pending
-     * @param complete completes the modal on the platform
-     * @param answer   maps the platform result to the dialog action recorded as the answer
-     * @param <R>      platform result type
-     * @return the platform result
+     * Publishes the pending dialog before asking the platform to complete it, then renders the answered feedback frame
+     * before returning the chosen action.
      */
-    public <R> R roundTrip(WorkbenchFeedback.DialogSpec spec, Supplier<R> complete,
-                           Function<R, WorkbenchFeedback.DialogAction> answer) {
+    private WorkbenchFeedback.DialogAction roundTrip(WorkbenchFeedback.DialogSpec spec,
+                                                     Supplier<WorkbenchFeedback.DialogAction> complete) {
         WorkbenchFeedback.Frame pendingFrame = feedback.requestDialog(Objects.requireNonNull(spec, "spec"));
         WorkbenchFeedback.PendingDialog pending = pendingFrame.pendingDialog().orElseThrow();
         feedbackView.accept(pendingFrame);
-        R result = complete.get();
+        WorkbenchFeedback.DialogAction action = complete.get();
         feedbackView.accept(feedback.answerDialog(new WorkbenchFeedback.DialogResult(
-                pending.token(), answer.apply(result))).frame());
-        return result;
+                pending.token(), action)).frame());
+        return action;
     }
 
     /** Re-renders the Project chrome when the update reached a new Project sequence, then renders the update. */

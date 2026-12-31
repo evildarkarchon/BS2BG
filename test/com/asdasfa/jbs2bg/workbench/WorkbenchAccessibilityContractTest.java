@@ -415,12 +415,6 @@ class WorkbenchAccessibilityContractTest {
             return Optional.of(npcSources);
         }
 
-        /** Fails because these tests never request a Project chooser or confirmation. */
-        @Override
-        public WorkbenchProjectFlow.Response complete(WorkbenchProjectFlow.Effect effect, Stage owner) {
-            throw new AssertionError("Unexpected platform effect " + effect);
-        }
-
         /** Fails because these tests close their Stage directly. */
         @Override
         public void closeWindow(Stage owner) {

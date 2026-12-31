@@ -56,78 +56,53 @@ final class JavaFxWorkbenchPlatform implements WorkbenchPlatform {
                 : Optional.of(selected.stream().map(File::toPath).toList());
     }
 
+    /** Shows the native Open Project chooser. */
+    @Override
+    public Optional<Path> chooseOpenProject(Stage owner) {
+        return chooseProject(Objects.requireNonNull(owner, "owner"), false);
+    }
+
+    /** Shows the native Save Project chooser and completes the canonical extension when absent. */
+    @Override
+    public Optional<Path> chooseSaveProject(Stage owner) {
+        return chooseProject(Objects.requireNonNull(owner, "owner"), true);
+    }
+
+    /** Shows the ordered multi-source BodySlide Slider Preset XML chooser. */
+    @Override
+    public Optional<List<Path>> chooseBodySlideSources(Stage owner) {
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle("Import BodySlide Presets");
+        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("BodySlide Presets (*.xml)", "*.xml"));
+        List<File> selected = chooser.showOpenMultipleDialog(Objects.requireNonNull(owner, "owner"));
+        return selected == null || selected.isEmpty() ? Optional.empty()
+                : Optional.of(selected.stream().map(File::toPath).toList());
+    }
+
     /**
      * Translates a native Project chooser result while completing Save As filenames with the canonical extension.
      *
      * @param selected selected native file, or null when the chooser was dismissed
      * @param save     whether the result came from the Save As chooser
-     * @return cancellation, the exact Open path, or a normalized absolute Save As path with the canonical extension
+     * @return empty on dismissal, the exact Open path, or a normalized absolute Save As path with the canonical
+     * extension
      */
-    static WorkbenchProjectFlow.Response projectChooserResponse(File selected, boolean save) {
+    static Optional<Path> projectChooserPath(File selected, boolean save) {
         if (selected == null)
-            return WorkbenchProjectFlow.Response.cancelled();
+            return Optional.empty();
         Path selectedPath = selected.toPath();
-        if (save)
-            selectedPath = WorkbenchProjectFlow.projectPath(selectedPath);
-        return WorkbenchProjectFlow.Response.selected(selectedPath);
+        return Optional.of(save ? WorkbenchProjectFlow.projectPath(selectedPath) : selectedPath);
     }
 
     /**
-     * Shows the native Open or Save chooser and translates its selected file according to the chooser mode.
+     * Shows the native Open or Save Project chooser and translates its selected file according to the chooser mode.
      */
-    private static WorkbenchProjectFlow.Response chooseProject(Stage owner, boolean save) {
+    private static Optional<Path> chooseProject(Stage owner, boolean save) {
         FileChooser chooser = new FileChooser();
         chooser.setTitle(save ? "Save BS2BG Project" : "Open BS2BG Project");
         chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("BS2BG Project (*.jbs2bg)", "*.jbs2bg"));
         File selected = save ? chooser.showSaveDialog(owner) : chooser.showOpenDialog(owner);
-        return projectChooserResponse(selected, save);
-    }
-
-    /** Shows the ordered multi-source BodySlide XML chooser. */
-    private static WorkbenchProjectFlow.Response chooseBodySlideSources(Stage owner) {
-        FileChooser chooser = new FileChooser();
-        chooser.setTitle("Import BodySlide Presets");
-        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("BodySlide Presets (*.xml)", "*.xml"));
-        List<File> selected = chooser.showOpenMultipleDialog(owner);
-        return selected == null || selected.isEmpty() ? WorkbenchProjectFlow.Response.cancelled()
-                : WorkbenchProjectFlow.Response.selectedSources(selected.stream().map(File::toPath).toList());
-    }
-
-    /**
-     * Converts one typed dialog action to the Project flow's ordinary response intent.
-     *
-     * @param action action returned by the typed dialog
-     * @return ordinary Project-flow response
-     * @throws NullPointerException     when action is null
-     * @throws IllegalArgumentException when action belongs only to failure dialogs
-     */
-    private static WorkbenchProjectFlow.Response response(WorkbenchFeedback.DialogAction action) {
-        return switch (Objects.requireNonNull(action, "action")) {
-            case SAVE -> WorkbenchProjectFlow.Response.save();
-            case DISCARD -> WorkbenchProjectFlow.Response.discard();
-            case CANCEL, CLOSE -> WorkbenchProjectFlow.Response.cancelled();
-            case COPY_DETAILS, RETRY, REMOVE, CLEAR -> throw new IllegalArgumentException(
-                    action + " is not a Project confirmation response");
-        };
-    }
-
-    /**
-     * Completes the requested modal effect using public JavaFX dialogs owned by the Workbench window.
-     */
-    @Override
-    public WorkbenchProjectFlow.Response complete(WorkbenchProjectFlow.Effect effect, Stage owner) {
-        Objects.requireNonNull(effect, "effect");
-        Objects.requireNonNull(owner, "owner");
-        return switch (effect.kind()) {
-            case CHOOSE_OPEN_PATH -> chooseProject(owner, false);
-            case CHOOSE_SAVE_PATH -> chooseProject(owner, true);
-            case CHOOSE_BODYSLIDE_SOURCES -> chooseBodySlideSources(owner);
-            case CONFIRM_NEW, CONFIRM_OPEN -> response(JavaFxWorkbenchDialogs.show(
-                    ProjectEffectDialogs.spec(effect.kind()).orElseThrow(), owner));
-            case CONFIRM_CLOSE -> response(JavaFxWorkbenchDialogs.show(
-                    ProjectEffectDialogs.spec(effect.kind()).orElseThrow(), owner));
-            case CLOSE_WINDOW -> throw new IllegalArgumentException("CLOSE_WINDOW is not a modal platform effect");
-        };
+        return projectChooserPath(selected, save);
     }
 
     /**
@@ -141,7 +116,8 @@ final class JavaFxWorkbenchPlatform implements WorkbenchPlatform {
     }
 
     /**
-     * Shows a destructive feature confirmation through the same owned application-modal renderer.
+     * Shows a destructive confirmation across Project, Settings, and Areas through the owned application-modal
+     * renderer.
      */
     @Override
     public WorkbenchFeedback.DialogAction completeConfirmation(WorkbenchFeedback.DialogSpec spec, Stage owner) {

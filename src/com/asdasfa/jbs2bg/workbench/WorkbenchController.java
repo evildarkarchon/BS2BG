@@ -1154,12 +1154,24 @@ public final class WorkbenchController {
             if (effect.kind() == WorkbenchProjectFlow.EffectKind.CLOSE_WINDOW)
                 return;
             returnTarget = currentSemanticFocus();
-            var dialogSpec = ProjectEffectDialogs.spec(effect.kind());
-            // Choosers complete without a dialog; confirmations run the pipeline's pending-dialog round-trip.
-            WorkbenchProjectFlow.Response response = dialogSpec.isPresent()
-                    ? pipeline.roundTrip(dialogSpec.orElseThrow(), () -> platform.complete(effect, stage),
-                    ProjectEffectDialogs::answer)
-                    : platform.complete(effect, stage);
+            WorkbenchProjectFlow.Response response = switch (effect.kind()) {
+                case CONFIRM_NEW, CONFIRM_OPEN, CONFIRM_CLOSE -> {
+                    WorkbenchFeedback.DialogSpec spec = ProjectEffectDialogs.spec(effect.kind()).orElseThrow();
+                    yield ProjectEffectDialogs.response(effect.kind(), pipeline.confirm(spec));
+                }
+                case CHOOSE_OPEN_PATH -> platform.chooseOpenProject(stage)
+                        .map(WorkbenchProjectFlow.Response::selected)
+                        .orElseGet(WorkbenchProjectFlow.Response::cancelled);
+                case CHOOSE_SAVE_PATH -> platform.chooseSaveProject(stage)
+                        .map(WorkbenchProjectFlow.Response::selected)
+                        .orElseGet(WorkbenchProjectFlow.Response::cancelled);
+                case CHOOSE_BODYSLIDE_SOURCES -> platform.chooseBodySlideSources(stage)
+                        .filter(paths -> !paths.isEmpty())
+                        .map(WorkbenchProjectFlow.Response::selectedSources)
+                        .orElseGet(WorkbenchProjectFlow.Response::cancelled);
+                case CLOSE_WINDOW -> throw new AssertionError(
+                        "CLOSE_WINDOW returns before completing platform effects");
+            };
             if (response.kind() == WorkbenchProjectFlow.ResponseKind.CANCELLED)
                 publishProjectCancellation(intent);
             current = projectFlow.respond(effect.token(), response);
