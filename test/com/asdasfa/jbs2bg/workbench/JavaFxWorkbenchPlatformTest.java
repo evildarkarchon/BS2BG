@@ -45,7 +45,7 @@ class JavaFxWorkbenchPlatformTest {
 
     /** A dismissed native chooser returns an empty path selection for both Save and Open modes. */
     @Test
-    void cancelledChooserRemainsCancelled() {
+    void dismissedChooserReturnsEmptyPath() {
         assertEquals(Optional.empty(), JavaFxWorkbenchPlatform.projectChooserPath(null, true));
         assertEquals(Optional.empty(), JavaFxWorkbenchPlatform.projectChooserPath(null, false));
     }

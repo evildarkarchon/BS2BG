@@ -48,12 +48,7 @@ final class JavaFxWorkbenchPlatform implements WorkbenchPlatform {
     /** Shows the ordered multi-source NPC Database text chooser. */
     @Override
     public Optional<List<Path>> chooseNpcSources(Stage owner) {
-        FileChooser chooser = new FileChooser();
-        chooser.setTitle("Import NPC Database Sources");
-        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("NPC Database text (*.txt)", "*.txt"));
-        List<File> selected = chooser.showOpenMultipleDialog(Objects.requireNonNull(owner, "owner"));
-        return selected == null || selected.isEmpty() ? Optional.empty()
-                : Optional.of(selected.stream().map(File::toPath).toList());
+        return chooseMultipleFiles(owner, "Import NPC Database Sources", "NPC Database text (*.txt)", "*.txt");
     }
 
     /** Shows the native Open Project chooser. */
@@ -71,12 +66,7 @@ final class JavaFxWorkbenchPlatform implements WorkbenchPlatform {
     /** Shows the ordered multi-source BodySlide Slider Preset XML chooser. */
     @Override
     public Optional<List<Path>> chooseBodySlideSources(Stage owner) {
-        FileChooser chooser = new FileChooser();
-        chooser.setTitle("Import BodySlide Presets");
-        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("BodySlide Presets (*.xml)", "*.xml"));
-        List<File> selected = chooser.showOpenMultipleDialog(Objects.requireNonNull(owner, "owner"));
-        return selected == null || selected.isEmpty() ? Optional.empty()
-                : Optional.of(selected.stream().map(File::toPath).toList());
+        return chooseMultipleFiles(owner, "Import BodySlide Presets", "BodySlide Presets (*.xml)", "*.xml");
     }
 
     /**
@@ -92,6 +82,20 @@ final class JavaFxWorkbenchPlatform implements WorkbenchPlatform {
             return Optional.empty();
         Path selectedPath = selected.toPath();
         return Optional.of(save ? WorkbenchProjectFlow.projectPath(selectedPath) : selectedPath);
+    }
+
+    /**
+     * Shows a multi-file chooser with one extension filter and maps a dismissed or empty selection to empty.
+     */
+    private static Optional<List<Path>> chooseMultipleFiles(Stage owner, String title, String filterDescription,
+            String filterExtension) {
+        Stage requiredOwner = Objects.requireNonNull(owner, "owner");
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle(title);
+        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter(filterDescription, filterExtension));
+        List<File> selected = chooser.showOpenMultipleDialog(requiredOwner);
+        return selected == null || selected.isEmpty() ? Optional.empty()
+                : Optional.of(selected.stream().map(File::toPath).toList());
     }
 
     /**
