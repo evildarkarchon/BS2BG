@@ -172,7 +172,7 @@ public final class MorphsArea implements WorkbenchArea {
     private UiaListHelper.RefillingList<CustomMorphTargetSnapshot> customMorphTargetItems;
     private UiaListHelper.RefillingList<NpcMorphAssignmentSnapshot> npcMorphAssignmentItems;
     private UiaListHelper.RefillingList<SliderPresetSnapshot> assignedMorphSliderPresetItems;
-    private Optional<Object> renderedOwnerIdentity = Optional.empty();
+    private Optional<MorphsFeature.SelectedOwner.Identity> renderedOwnerIdentity = Optional.empty();
     // The shared portrait viewer's thumbnail loader for this inspector; bound once the controls are injected.
     private NpcPortraitViewer.Thumbnail portrait;
 
@@ -432,7 +432,12 @@ public final class MorphsArea implements WorkbenchArea {
      */
     private DispatchPipeline.Realization<MorphsFeature.Update> realize(MorphsFeature.Effect effect) {
         return switch (Objects.requireNonNull(effect, "effect")) {
-            case MorphsFeature.Confirm confirm -> realizeConfirm(confirm);
+            case MorphsFeature.Confirm confirm -> {
+                ConfirmSpec spec = describeConfirm(confirm);
+                yield DispatchPipeline.Realization.confirmDestructive(
+                        spec.title(), spec.message(), spec.action(),
+                        accepted -> feature.respond(confirm.token(), accepted));
+            }
             case MorphsFeature.FillEmpty fillEmpty -> {
                 showFillEmptyFlyout(fillEmpty);
                 yield DispatchPipeline.Realization.done();
@@ -440,34 +445,39 @@ public final class MorphsArea implements WorkbenchArea {
         };
     }
 
-    /** Builds the modal confirmation realization with exact Morphs dialog title, consequence message, and action. */
-    private DispatchPipeline.Realization<MorphsFeature.Update> realizeConfirm(MorphsFeature.Confirm confirm) {
-        WorkbenchFeedback.DialogAction acceptance = morphsDestructiveAction(confirm);
+    /** Maps every Morphs confirmation to its dialog title, consequence message, destructive action, and Activity name. */
+    private static ConfirmSpec describeConfirm(MorphsFeature.Confirm confirm) {
         return switch (confirm) {
-            case MorphsFeature.ConfirmRemoveTarget remove -> DispatchPipeline.Realization.confirmDestructive(
+            case MorphsFeature.ConfirmRemoveTarget remove -> new ConfirmSpec(
                     "Remove Custom Morph Target",
                     "Remove " + remove.target().getName() + " from the Project?",
-                    acceptance, accepted -> feature.respond(remove.token(), accepted));
-            case MorphsFeature.ConfirmRemoveNpc remove -> DispatchPipeline.Realization.confirmDestructive(
+                    WorkbenchFeedback.DialogAction.REMOVE,
+                    "Remove Custom Morph Target");
+            case MorphsFeature.ConfirmRemoveNpc remove -> new ConfirmSpec(
                     "Remove NPC Morph Assignment",
                     "Remove " + npcLabel(remove.npc()) + " from the Project?",
-                    acceptance, accepted -> feature.respond(remove.token(), accepted));
-            case MorphsFeature.ConfirmClearVisibleTargets clear -> DispatchPipeline.Realization.confirmDestructive(
+                    WorkbenchFeedback.DialogAction.REMOVE,
+                    "Remove NPC Morph Assignment");
+            case MorphsFeature.ConfirmClearVisibleTargets ignored -> new ConfirmSpec(
                     "Clear Custom Morph Targets",
                     "Remove the visible Custom Morph Targets from the Project?",
-                    acceptance, accepted -> feature.respond(clear.token(), accepted));
-            case MorphsFeature.ConfirmClearVisibleNpcs clear -> DispatchPipeline.Realization.confirmDestructive(
+                    WorkbenchFeedback.DialogAction.CLEAR,
+                    "Clear visible Custom Morph Targets");
+            case MorphsFeature.ConfirmClearVisibleNpcs ignored -> new ConfirmSpec(
                     "Clear NPC Morph Assignments",
                     "Remove the visible NPC Morph Assignments from the Project?",
-                    acceptance, accepted -> feature.respond(clear.token(), accepted));
-            case MorphsFeature.ConfirmRemoveAssignment remove -> DispatchPipeline.Realization.confirmDestructive(
+                    WorkbenchFeedback.DialogAction.CLEAR,
+                    "Clear visible NPC Morph Assignments");
+            case MorphsFeature.ConfirmRemoveAssignment remove -> new ConfirmSpec(
                     "Remove Slider Preset relationship",
                     "Remove " + remove.preset().getName() + " from " + ownerLabel(remove.owner()) + "?",
-                    acceptance, accepted -> feature.respond(remove.token(), accepted));
-            case MorphsFeature.ConfirmClearAssignments clear -> DispatchPipeline.Realization.confirmDestructive(
+                    WorkbenchFeedback.DialogAction.REMOVE,
+                    "Remove Slider Preset assignment");
+            case MorphsFeature.ConfirmClearAssignments clear -> new ConfirmSpec(
                     "Clear Slider Presets",
                     "Remove every Slider Preset from " + ownerLabel(clear.owner()) + "?",
-                    acceptance, accepted -> feature.respond(clear.token(), accepted));
+                    WorkbenchFeedback.DialogAction.CLEAR,
+                    "Clear Slider Preset assignments");
         };
     }
 
@@ -484,18 +494,6 @@ public final class MorphsArea implements WorkbenchArea {
         return npc.getDisplayName() + " (" + npc.getPluginName() + "/" + npc.getEditorId() + ")";
     }
 
-    /** Returns the named destructive action a Morphs confirmation offers beside Cancel. */
-    private static WorkbenchFeedback.DialogAction morphsDestructiveAction(MorphsFeature.Confirm confirm) {
-        return switch (confirm) {
-            case MorphsFeature.ConfirmRemoveTarget ignored -> WorkbenchFeedback.DialogAction.REMOVE;
-            case MorphsFeature.ConfirmRemoveNpc ignored -> WorkbenchFeedback.DialogAction.REMOVE;
-            case MorphsFeature.ConfirmRemoveAssignment ignored -> WorkbenchFeedback.DialogAction.REMOVE;
-            case MorphsFeature.ConfirmClearVisibleTargets ignored -> WorkbenchFeedback.DialogAction.CLEAR;
-            case MorphsFeature.ConfirmClearVisibleNpcs ignored -> WorkbenchFeedback.DialogAction.CLEAR;
-            case MorphsFeature.ConfirmClearAssignments ignored -> WorkbenchFeedback.DialogAction.CLEAR;
-        };
-    }
-
     /**
      * Maps one settled Morphs dispatch to feedback: a confirmed destructive edit is recorded in Activity, the outcome
      * is routed to its tier, and successful creation clears its inputs. After a confirmation the response, not the
@@ -505,18 +503,9 @@ public final class MorphsArea implements WorkbenchArea {
         MorphsFeature.Intent intent = outcome.intent();
         MorphsFeature.Update update = outcome.settled();
         if (outcome.answer().isPresent()) {
-            MorphsFeature.Confirm confirm = (MorphsFeature.Confirm) outcome.update().effect().orElseThrow();
-            if (outcome.answer().orElseThrow() == morphsDestructiveAction(confirm)) {
-                String operation = switch (confirm) {
-                    case MorphsFeature.ConfirmRemoveTarget ignored -> "Remove Custom Morph Target";
-                    case MorphsFeature.ConfirmRemoveNpc ignored -> "Remove NPC Morph Assignment";
-                    case MorphsFeature.ConfirmRemoveAssignment ignored -> "Remove Slider Preset assignment";
-                    case MorphsFeature.ConfirmClearVisibleTargets ignored -> "Clear visible Custom Morph Targets";
-                    case MorphsFeature.ConfirmClearVisibleNpcs ignored -> "Clear visible NPC Morph Assignments";
-                    case MorphsFeature.ConfirmClearAssignments ignored -> "Clear Slider Preset assignments";
-                };
-                publishMorphsMutation(operation, update, true);
-            }
+            ConfirmSpec spec = describeConfirm((MorphsFeature.Confirm) outcome.update().effect().orElseThrow());
+            if (outcome.answer().orElseThrow() == spec.action())
+                publishMorphsMutation(spec.operation(), update, true);
         }
         publishMorphsOutcome(intent, update);
         if (intent instanceof MorphsFeature.Create && update.accepted()
@@ -833,7 +822,8 @@ public final class MorphsArea implements WorkbenchArea {
         renderingMorphs = true;
         try {
             Optional<MorphsFeature.SelectedEditor> selectedEditor = frame.editor();
-            Optional<Object> currentOwnerIdentity = selectedEditor.map(editor -> editor.owner().identity());
+            Optional<MorphsFeature.SelectedOwner.Identity> currentOwnerIdentity =
+                    selectedEditor.map(editor -> editor.owner().identity());
             Optional<NameIdentity> targetSelection = frame.selection();
             Optional<NpcMorphAssignmentIdentity> npcSelection = frame.npcSelection();
             if (!renderedOwnerIdentity.equals(currentOwnerIdentity)) {
@@ -1028,6 +1018,10 @@ public final class MorphsArea implements WorkbenchArea {
     private void adoptNpcMorphAssignmentList(ListView<NpcMorphAssignmentSnapshot> replacement) {
         npcMorphAssignmentList = replacement;
         configureNpcMorphAssignmentList();
+    }
+
+    /** Area-owned confirmation dialog wording, destructive action, and durable Activity operation name. */
+    private record ConfirmSpec(String title, String message, WorkbenchFeedback.DialogAction action, String operation) {
     }
 
     /** Renders one Slider Preset relationship endpoint by its canonical Project display name. */

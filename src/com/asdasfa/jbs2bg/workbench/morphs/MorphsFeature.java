@@ -283,11 +283,8 @@ public final class MorphsFeature
         }
         List<NpcSliderPresetChoice> choices = new ArrayList<>(offer.emptyIdentities().size());
         for (NpcMorphAssignmentIdentity identity : offer.emptyIdentities()) {
-            int drawn = random.nextInt(canonicalNames.size());
-            if (drawn < 0 || drawn >= canonicalNames.size())
-                throw new IllegalArgumentException("random index " + drawn + " outside [0, "
-                        + canonicalNames.size() + ")");
-            choices.add(new NpcSliderPresetChoice(identity, canonicalNames.get(drawn)));
+            choices.add(new NpcSliderPresetChoice(identity,
+                    canonicalNames.get(random.nextInt(canonicalNames.size()))));
         }
         return reconcileOutcome(projectFlow.apply(NpcMorphAssignmentEdits.fillEmpty(choices)));
     }
@@ -1045,7 +1042,7 @@ public final class MorphsFeature
      */
     public sealed interface SelectedOwner permits SelectedOwner.CustomMorphTarget, SelectedOwner.NpcMorphAssignment {
         /** @return stable case-insensitive logical identity of this owner */
-        Object identity();
+        Identity identity();
 
         /** @return immutable Slider Preset names currently assigned to this owner */
         List<String> sliderPresetNames();
@@ -1077,6 +1074,36 @@ public final class MorphsFeature
         /** @return immutable Project edit that clears every Slider Preset assignment from this owner */
         ProjectEdit clearSliderPresets();
 
+        /**
+         * Closed, value-equal logical identity union for {@link SelectedOwner} so owner identity comparisons remain
+         * type-safe across snapshot refreshes.
+         */
+        sealed interface Identity permits Identity.CustomMorphTarget, Identity.NpcMorphAssignment {
+            /**
+             * Logical identity of a selected Custom Morph Target.
+             *
+             * @param id case-insensitive Custom Morph Target identity
+             */
+            record CustomMorphTarget(NameIdentity id) implements Identity {
+                /** Rejects a null Custom Morph Target identity. */
+                public CustomMorphTarget {
+                    Objects.requireNonNull(id, "id");
+                }
+            }
+
+            /**
+             * Logical identity of a selected NPC Morph Assignment.
+             *
+             * @param id case-insensitive plugin and editor ID identity
+             */
+            record NpcMorphAssignment(NpcMorphAssignmentIdentity id) implements Identity {
+                /** Rejects a null NPC Morph Assignment identity. */
+                public NpcMorphAssignment {
+                    Objects.requireNonNull(id, "id");
+                }
+            }
+        }
+
         /** Selected Custom Morph Target owner. */
         record CustomMorphTarget(CustomMorphTargetSnapshot target) implements SelectedOwner {
             /** Rejects a null Custom Morph Target snapshot. */
@@ -1086,8 +1113,8 @@ public final class MorphsFeature
 
             /** {@inheritDoc} */
             @Override
-            public NameIdentity identity() {
-                return ProjectIdentities.customMorphTarget(target);
+            public Identity.CustomMorphTarget identity() {
+                return new Identity.CustomMorphTarget(ProjectIdentities.customMorphTarget(target));
             }
 
             /** {@inheritDoc} */
@@ -1133,8 +1160,8 @@ public final class MorphsFeature
 
             /** {@inheritDoc} */
             @Override
-            public NpcMorphAssignmentIdentity identity() {
-                return ProjectIdentities.npcMorphAssignment(npc);
+            public Identity.NpcMorphAssignment identity() {
+                return new Identity.NpcMorphAssignment(ProjectIdentities.npcMorphAssignment(npc));
             }
 
             /** {@inheritDoc} */
@@ -1146,28 +1173,28 @@ public final class MorphsFeature
             /** {@inheritDoc} */
             @Override
             public ProjectEdit addSliderPreset(String sliderPresetName) {
-                return NpcMorphAssignmentEdits.addSliderPreset(identity(),
+                return NpcMorphAssignmentEdits.addSliderPreset(identity().id(),
                         Objects.requireNonNull(sliderPresetName, "sliderPresetName"));
             }
 
             /** {@inheritDoc} */
             @Override
             public ProjectEdit addSliderPresets(List<String> sliderPresetNames) {
-                return NpcMorphAssignmentEdits.addSliderPresets(identity(),
+                return NpcMorphAssignmentEdits.addSliderPresets(identity().id(),
                         Objects.requireNonNull(sliderPresetNames, "sliderPresetNames"));
             }
 
             /** {@inheritDoc} */
             @Override
             public ProjectEdit removeSliderPreset(String sliderPresetName) {
-                return NpcMorphAssignmentEdits.removeSliderPreset(identity(),
+                return NpcMorphAssignmentEdits.removeSliderPreset(identity().id(),
                         Objects.requireNonNull(sliderPresetName, "sliderPresetName"));
             }
 
             /** {@inheritDoc} */
             @Override
             public ProjectEdit clearSliderPresets() {
-                return NpcMorphAssignmentEdits.clearSliderPresets(identity());
+                return NpcMorphAssignmentEdits.clearSliderPresets(identity().id());
             }
         }
     }
@@ -1208,7 +1235,7 @@ public final class MorphsFeature
         public Optional<NameIdentity> selection() {
             return editor.map(SelectedEditor::owner)
                     .flatMap(owner -> owner instanceof SelectedOwner.CustomMorphTarget target
-                            ? Optional.of(target.identity())
+                            ? Optional.of(target.identity().id())
                             : Optional.empty());
         }
 
@@ -1216,7 +1243,7 @@ public final class MorphsFeature
         public Optional<NpcMorphAssignmentIdentity> npcSelection() {
             return editor.map(SelectedEditor::owner)
                     .flatMap(owner -> owner instanceof SelectedOwner.NpcMorphAssignment npc
-                            ? Optional.of(npc.identity())
+                            ? Optional.of(npc.identity().id())
                             : Optional.empty());
         }
     }
