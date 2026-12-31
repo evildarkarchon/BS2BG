@@ -85,6 +85,29 @@ class ProjectTest {
     }
 
     /**
+     * Resolves a Slider Preset by case-insensitive name directly from the aggregate collection.
+     */
+    private static SliderPresetSnapshot sliderPresetNamed(Project project, String name) {
+        for (SliderPresetSnapshot preset : project.getSliderPresets()) {
+            if (preset.getName().equalsIgnoreCase(name))
+                return preset;
+        }
+        throw new AssertionError("Missing Slider Preset: " + name);
+    }
+
+    /**
+     * Resolves an NPC Morph Assignment by case-insensitive identity directly from the aggregate collection.
+     */
+    private static NpcMorphAssignmentSnapshot npcMorphAssignment(Project project,
+                                                                 NpcMorphAssignmentIdentity identity) {
+        for (NpcMorphAssignmentSnapshot npc : project.getNpcMorphAssignments()) {
+            if (identity.equals(new NpcMorphAssignmentIdentity(npc.getPluginName(), npc.getEditorId())))
+                return npc;
+        }
+        throw new AssertionError("Missing NPC Morph Assignment: " + identity);
+    }
+
+    /**
      * Proves that every operation whose result equals the current content hands
      * back the identical instance, which is how the session tells Unchanged from
      * Changed without comparing values itself.
@@ -92,17 +115,14 @@ class ProjectTest {
     @Test
     void operationsThatChangeNothingReturnTheSameInstance() {
         Project project = project();
-        SliderPresetSnapshot beta = project.findSliderPreset("beta").get();
+        SliderPresetSnapshot beta = sliderPresetNamed(project, "beta");
 
         assertSame(project, project.renameSliderPreset("Beta", "Beta").getProject());
         assertSame(project, project.replaceSliderPreset("beta", copy(beta)));
         assertSame(project, project.upsertSliderPreset(copy(beta)));
         assertSame(project, project.upsertSliderPreset(
                 new SliderPresetSnapshot("BETA", beta.isUunp(), beta.getSliderChoices())));
-
-        Project empty = Project.from(ProjectSnapshot.empty());
-        assertSame(empty, empty.clearSliderPresets());
-        assertNotSame(project, project.clearSliderPresets());
+        assertSame(project, project.removeSliderPresets(Collections.<String>emptyList()).getProject());
 
         // The canonical empty aggregate is one instance, so the session can tell a
         // repeated New Project from a Project that was merely emptied by edits.
@@ -127,8 +147,7 @@ class ProjectTest {
         Project cleared = project.clearSliderPresetAssignments(serana).getProject();
         assertNotSame(project, cleared);
         assertSame(cleared, cleared.clearSliderPresetAssignments(serana).getProject());
-        assertSame(empty, empty.clearCustomMorphTargets());
-        assertNotSame(project, project.clearCustomMorphTargets());
+        assertSame(project, project.removeCustomMorphTargets(Collections.<String>emptyList()).getProject());
 
         // A relationship edit copies only the collection it touched.
         Project assigned = project.assignSliderPreset(Project.ReferrerKey.customMorphTarget("OnlyBeta"), "alpha")
@@ -138,22 +157,14 @@ class ProjectTest {
         assertSame(project.getCustomMorphTargets().getFirst(), assigned.getCustomMorphTargets().getFirst());
         assertSame(project.getCustomMorphTargets(), cleared.getCustomMorphTargets());
 
-        // NPC Morph Assignment collection operations: a bulk promotion whose every
-        // member is already present (in any casing), a bulk removal that matches
-        // nothing, clearing an empty collection, clearing assignments that are
-        // already empty, and a fill whose every NPC is occupied are no-ops.
-        assertSame(project, project.addNpcMorphAssignments(Arrays.asList(
-                npc("Other", "SKYRIM.ESM", "housecarlwhiterun", Collections.<String>emptyList()))).getProject());
-        assertSame(project, project.addNpcMorphAssignments(Collections.<NpcMorphAssignmentSnapshot>emptyList())
-                .getProject());
+        // NPC Morph Assignment collection operations: an empty promotion, a bulk
+        // removal that matches nothing, and a fill whose every NPC is occupied are
+        // no-ops.
+        assertSame(project, project.promoteNpcMorphAssignments(Collections.<NpcMorphAssignmentSnapshot>emptyList())
+                .project());
         assertSame(project, project.removeNpcMorphAssignments(Arrays.asList(
                 new NpcMorphAssignmentIdentity("Missing.esp", "Missing"))).getProject());
         assertSame(project, project.removeNpcMorphAssignments(Collections.<NpcMorphAssignmentIdentity>emptyList())
-                .getProject());
-        assertSame(empty, empty.clearNpcMorphAssignments());
-        assertNotSame(project, project.clearNpcMorphAssignments());
-        assertSame(cleared, cleared.clearSliderPresetAssignments(Arrays.asList(serana)).getProject());
-        assertSame(project, project.clearSliderPresetAssignments(Collections.<Project.ReferrerKey>emptyList())
                 .getProject());
         assertSame(project, project.fillEmptyNpcMorphAssignments(Arrays.asList(new NpcSliderPresetChoice(
                 new NpcMorphAssignmentIdentity("dawnguard.esm", "serana"), "Beta"))).getProject());
@@ -166,8 +177,7 @@ class ProjectTest {
         Project promoted = project.addNpcMorphAssignment(source).getProject();
         assertSame(project.getSliderPresets(), promoted.getSliderPresets());
         assertSame(project.getCustomMorphTargets(), promoted.getCustomMorphTargets());
-        assertNotSame(source, promoted.findNpcMorphAssignment(new NpcMorphAssignmentIdentity("skyrim.esm", "AELA"))
-                .get());
+        assertNotSame(source, npcMorphAssignment(promoted, new NpcMorphAssignmentIdentity("skyrim.esm", "AELA")));
         assertSame(project.getNpcMorphAssignments().getFirst(), promoted.getNpcMorphAssignments().getFirst());
         Project removed = promoted.removeNpcMorphAssignment(new NpcMorphAssignmentIdentity("skyrim.esm", "AELA"))
                 .getProject();
@@ -177,12 +187,12 @@ class ProjectTest {
     }
 
     /**
-     * Proves that rename, remove, and clear each rewrite every Custom Morph Target
-     * and NPC Morph Assignment reference in one step, without touching values that
-     * did not reference the affected Slider Preset.
+     * Proves that rename, remove, and bulk remove each rewrite every Custom Morph
+     * Target and NPC Morph Assignment reference in one step, without touching
+     * values that did not reference the affected Slider Preset.
      */
     @Test
-    void renameRemoveAndClearCascadeToEveryReferrer() {
+    void renameAndRemoveCascadeToEveryReferrer() {
         Project project = project();
 
         Project renamed = project.renameSliderPreset("alpha", "Zulu").getProject();
@@ -203,13 +213,13 @@ class ProjectTest {
         assertTrue(removed.getNpcMorphAssignments().get(1).getSliderPresetNames().isEmpty());
         assertEquals("Lydia", removed.getNpcMorphAssignments().get(1).getDisplayName());
 
-        Project cleared = project.clearSliderPresets();
-        assertTrue(cleared.getSliderPresets().isEmpty());
-        assertEquals(2, cleared.getCustomMorphTargets().size());
-        assertEquals(2, cleared.getNpcMorphAssignments().size());
-        for (CustomMorphTargetSnapshot target : cleared.getCustomMorphTargets())
+        Project bulkRemoved = project.removeSliderPresets(Arrays.asList("Alpha", "Beta")).getProject();
+        assertTrue(bulkRemoved.getSliderPresets().isEmpty());
+        assertEquals(2, bulkRemoved.getCustomMorphTargets().size());
+        assertEquals(2, bulkRemoved.getNpcMorphAssignments().size());
+        for (CustomMorphTargetSnapshot target : bulkRemoved.getCustomMorphTargets())
             assertTrue(target.getSliderPresetNames().isEmpty());
-        for (NpcMorphAssignmentSnapshot npc : cleared.getNpcMorphAssignments())
+        for (NpcMorphAssignmentSnapshot npc : bulkRemoved.getNpcMorphAssignments())
             assertTrue(npc.getSliderPresetNames().isEmpty());
 
         assertEquals(Arrays.asList("Alpha", "Beta"), names(project.getSliderPresets()),
@@ -289,8 +299,6 @@ class ProjectTest {
 
         targets = targets.removeCustomMorphTarget("target").getProject();
         assertEquals(Arrays.asList("Alpha", "beta"), targetNames(targets.getCustomMorphTargets()));
-        assertTrue(targets.clearCustomMorphTargets().getCustomMorphTargets().isEmpty());
-        assertEquals(1, targets.clearCustomMorphTargets().getNpcMorphAssignments().size());
 
         // NPC Morph Assignment collection operations: the collection stays in
         // plugin-then-editor-ID order however NPCs are promoted, each promoted
@@ -298,9 +306,9 @@ class ProjectTest {
         // fill stores the catalog's casing, and removals keep the remaining order.
         Project npcs = targets.addNpcMorphAssignment(npc("Zulu", "Skyrim.esm", "ZuluEditor",
                 Arrays.asList("ECHO", "alpha", "echo"))).getProject();
-        npcs = npcs.addNpcMorphAssignments(Arrays.asList(
+        npcs = npcs.promoteNpcMorphAssignments(Arrays.asList(
                 npc("Dawnguard", "Dawnguard.esm", "ZuluEditor", Collections.<String>emptyList()),
-                npc("Alpha", "skyrim.ESM", "AlphaEditor", Arrays.asList("zulu")))).getProject();
+                npc("Alpha", "skyrim.ESM", "AlphaEditor", Arrays.asList("zulu")))).project();
         assertEquals(Arrays.asList("Dawnguard.esm/ZuluEditor", "Plugin.esp/Editor", "skyrim.ESM/AlphaEditor",
                 "Skyrim.esm/ZuluEditor"), identities(npcs.getNpcMorphAssignments()));
         assertEquals(Arrays.asList("alpha", "Echo"), npcs.getNpcMorphAssignments().get(3).getSliderPresetNames());
@@ -314,9 +322,11 @@ class ProjectTest {
         assertEquals(Arrays.asList("Zulu"), npcs.getNpcMorphAssignments().get(2).getSliderPresetNames(),
                 "an occupied NPC must keep its assignments");
 
-        npcs = npcs.clearSliderPresetAssignments(Arrays.asList(
-                Project.ReferrerKey.npcMorphAssignment(new NpcMorphAssignmentIdentity("skyrim.esm", "ALPHAEDITOR")),
-                Project.ReferrerKey.npcMorphAssignment(new NpcMorphAssignmentIdentity("Plugin.esp", "Editor"))))
+        npcs = npcs.clearSliderPresetAssignments(
+                Project.ReferrerKey.npcMorphAssignment(new NpcMorphAssignmentIdentity("skyrim.esm", "ALPHAEDITOR")))
+                .getProject();
+        npcs = npcs.clearSliderPresetAssignments(
+                Project.ReferrerKey.npcMorphAssignment(new NpcMorphAssignmentIdentity("Plugin.esp", "Editor")))
                 .getProject();
         assertTrue(npcs.getNpcMorphAssignments().get(1).getSliderPresetNames().isEmpty());
         assertTrue(npcs.getNpcMorphAssignments().get(2).getSliderPresetNames().isEmpty());
@@ -330,8 +340,6 @@ class ProjectTest {
                 new NpcMorphAssignmentIdentity("Missing.esm", "Missing"))).getProject();
         assertEquals(Arrays.asList("Dawnguard.esm/ZuluEditor", "skyrim.ESM/AlphaEditor"),
                 identities(npcs.getNpcMorphAssignments()));
-        assertTrue(npcs.clearNpcMorphAssignments().getNpcMorphAssignments().isEmpty());
-        assertEquals(2, npcs.clearNpcMorphAssignments().getCustomMorphTargets().size());
     }
 
     /**
@@ -427,10 +435,7 @@ class ProjectTest {
         assertEquals(ProjectDiagnosticCodes.SLIDER_PRESET_NOT_FOUND,
                 project.renameSliderPreset("Missing", "Gamma").getDiagnostic().getCode());
 
-        // A duplicate NPC identity is a diagnostic at the identity location; a bulk
-        // promotion is refused as a whole by an identity repeated within the batch
-        // or by a member naming a Slider Preset the catalog lacks, while a member
-        // already in the Project is skipped rather than refused.
+        // A duplicate NPC identity or unknown Slider Preset on single-NPC add is a diagnostic.
         Project.Result duplicateNpc = project.addNpcMorphAssignment(
                 npc("Other", "skyrim.ESM", "HOUSECARLWHITERUN", Collections.<String>emptyList()));
         assertTrue(duplicateNpc.isRejected());
@@ -441,18 +446,6 @@ class ProjectTest {
                 npc("Bad", "Skyrim.esm", "Bad", Arrays.asList("Gamma")));
         assertTrue(unknownPresetOnAdd.isRejected());
         assertEquals(ProjectDiagnosticCodes.SLIDER_PRESET_NOT_FOUND, unknownPresetOnAdd.getDiagnostic().getCode());
-        Project.Result repeatedInBatch = project.addNpcMorphAssignments(Arrays.asList(
-                npc("New", "Skyrim.esm", "New", Collections.<String>emptyList()),
-                npc("Again", "SKYRIM.ESM", "NEW", Collections.<String>emptyList())));
-        assertTrue(repeatedInBatch.isRejected());
-        assertEquals(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_DUPLICATE,
-                repeatedInBatch.getDiagnostic().getCode());
-        Project.Result partialBatch = project.addNpcMorphAssignments(Arrays.asList(
-                npc("Lydia", "Skyrim.esm", "HousecarlWhiterun", Arrays.asList("Gamma")),
-                npc("New", "Skyrim.esm", "New", Arrays.asList("Alpha")),
-                npc("Bad", "Skyrim.esm", "Bad", Arrays.asList("Gamma"))));
-        assertTrue(partialBatch.isRejected());
-        assertEquals(ProjectDiagnosticCodes.SLIDER_PRESET_NOT_FOUND, partialBatch.getDiagnostic().getCode());
 
         // Fill-empty is a batch of caller decisions, so a repeated identity, an
         // unknown NPC, and an unknown Slider Preset are each diagnosed in choice
@@ -474,17 +467,12 @@ class ProjectTest {
         assertTrue(occupiedUnknownPreset.isRejected());
         assertEquals(ProjectDiagnosticCodes.SLIDER_PRESET_NOT_FOUND, occupiedUnknownPreset.getDiagnostic().getCode());
 
-        // Missing NPCs on single remove and batch clear return structured not-found diagnostics.
+        // Missing NPCs on single remove return structured not-found diagnostics.
         assertEquals(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_NOT_FOUND,
                 project.removeNpcMorphAssignment(new NpcMorphAssignmentIdentity("Missing.esp", "Missing"))
                         .getDiagnostic().getCode());
         assertEquals(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_NOT_FOUND,
                 project.removeNpcMorphAssignment(null).getDiagnostic().getCode());
-        assertEquals(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_NOT_FOUND,
-                project.clearSliderPresetAssignments(Arrays.asList(missingNpc)).getDiagnostic().getCode());
-        assertEquals(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_NOT_FOUND,
-                project.clearNpcSliderPresetAssignments(Arrays.asList((NpcMorphAssignmentIdentity) null))
-                        .getDiagnostic().getCode());
     }
 
     /**
@@ -552,36 +540,98 @@ class ProjectTest {
     }
 
     /**
-     * Proves that bulk NPC addition validates and normalizes every row before
-     * skipping existing trimmed identities, and bulk removal deduplicates
+     * Proves that {@link Project#promoteNpcMorphAssignments(List)} returns
+     * {@code this} when empty or when all rows are rejected, sorts accepted rows
+     * canonically with catalog Slider Preset casing, rejects case-insensitive
+     * duplicates and unknown Slider Presets, and ensures rejected rows do not
+     * reserve an identity for later valid rows in the same batch.
+     */
+    @Test
+    void promoteNpcMorphAssignmentsNormalizesAcceptedRowsAndPreservesInstanceWhenNoneAccepted() {
+        Project project = project();
+
+        Project.NpcPromotion empty = project.promoteNpcMorphAssignments(List.of());
+        assertSame(project, empty.project());
+        assertTrue(empty.diagnostics().isEmpty());
+
+        Project.NpcPromotion allRejected = project.promoteNpcMorphAssignments(List.of(
+                new NpcMorphAssignmentSnapshot("BadForm", "Skyrim.esm", "HousecarlWhiterun", "NordRace",
+                        "ZZ000001", List.of()),
+                new NpcMorphAssignmentSnapshot("BadPlugin", "Bad|Mod.esp", "NewEd", "NordRace",
+                        "000001", List.of()),
+                new NpcMorphAssignmentSnapshot("BlankRace", "Skyrim.esm", "BlankRaceEd", " ",
+                        "000001", List.of()),
+                new NpcMorphAssignmentSnapshot("  ", " Skyrim.esm ", " housecarlwhiterun ", " NordRace ",
+                        "000A2C94", List.of()),
+                new NpcMorphAssignmentSnapshot("UnknownPreset", "Skyrim.esm", "UnknownPresetEd", "NordRace",
+                        "000002", List.of("Gamma"))));
+        assertSame(project, allRejected.project());
+        assertEquals(List.of(
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_FORM_ID_INVALID,
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_PLUGIN_INVALID,
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED,
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_DUPLICATE,
+                ProjectDiagnosticCodes.SLIDER_PRESET_NOT_FOUND),
+                allRejected.diagnostics().stream().map(diag -> diag.orElseThrow().getCode()).toList());
+        assertEquals("slider-preset.name",
+                allRejected.diagnostics().get(4).orElseThrow().getSourceLocation().getElement().orElseThrow());
+
+        NpcMorphAssignmentSnapshot validAela = new NpcMorphAssignmentSnapshot("  ", " Skyrim.esm ", " Aela ",
+                " NordRace ", "0001A696", List.of("BETA", " alpha ", "beta"));
+        NpcMorphAssignmentSnapshot validZeta = new NpcMorphAssignmentSnapshot("Zeta", "AaMod.esp", "Zeta",
+                "NordRace", "000001", List.of("beta"));
+        Project.NpcPromotion mixed = project.promoteNpcMorphAssignments(List.of(
+                new NpcMorphAssignmentSnapshot("BadFormSameId", "Skyrim.esm", "Aela", "NordRace",
+                        "ZZ01A696", List.of("alpha")),
+                new NpcMorphAssignmentSnapshot("BadPresetSameId", "Skyrim.esm", "Aela", "NordRace",
+                        "0001A696", List.of("Alpha", "Missing")),
+                validAela,
+                new NpcMorphAssignmentSnapshot("DuplicateInBatch", "SKYRIM.ESM", "aela", "NordRace",
+                        "0001A696", List.of()),
+                validZeta,
+                new NpcMorphAssignmentSnapshot("DuplicateExisting", "dawnguard.ESM", "SERANA", "NordRace",
+                        "000002", List.of())));
+
+        assertNotSame(project, mixed.project());
+        assertSame(project.getSliderPresets(), mixed.project().getSliderPresets());
+        assertSame(project.getCustomMorphTargets(), mixed.project().getCustomMorphTargets());
+        assertEquals(6, mixed.diagnostics().size());
+        assertEquals(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_FORM_ID_INVALID,
+                mixed.diagnostics().get(0).orElseThrow().getCode());
+        assertEquals(ProjectDiagnosticCodes.SLIDER_PRESET_NOT_FOUND,
+                mixed.diagnostics().get(1).orElseThrow().getCode());
+        assertEquals("slider-preset.name",
+                mixed.diagnostics().get(1).orElseThrow().getSourceLocation().getElement().orElseThrow());
+        assertTrue(mixed.diagnostics().get(2).isEmpty());
+        assertEquals(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_DUPLICATE,
+                mixed.diagnostics().get(3).orElseThrow().getCode());
+        assertTrue(mixed.diagnostics().get(4).isEmpty());
+        assertEquals(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_DUPLICATE,
+                mixed.diagnostics().get(5).orElseThrow().getCode());
+
+        assertEquals(List.of("AaMod.esp/Zeta", "Dawnguard.esm/Serana", "Skyrim.esm/Aela",
+                "Skyrim.esm/HousecarlWhiterun"), identities(mixed.project().getNpcMorphAssignments()));
+        NpcMorphAssignmentSnapshot promotedAela = npcMorphAssignment(mixed.project(),
+                new NpcMorphAssignmentIdentity("skyrim.esm", "aela"));
+        assertNotSame(validAela, promotedAela);
+        assertEquals("Unnamed (Aela)", promotedAela.getDisplayName());
+        assertEquals("Skyrim.esm", promotedAela.getPluginName());
+        assertEquals("Aela", promotedAela.getEditorId());
+        assertEquals("NordRace", promotedAela.getRace());
+        assertEquals("1A696", promotedAela.getFormId());
+        assertEquals(List.of("Alpha", "Beta"), promotedAela.getSliderPresetNames());
+        assertEquals(List.of("Beta"), npcMorphAssignment(mixed.project(),
+                new NpcMorphAssignmentIdentity("aamod.esp", "zeta")).getSliderPresetNames());
+    }
+
+    /**
+     * Proves that bulk Slider Preset and Custom Morph Target removals deduplicate
      * case-insensitive repeated names without false not-found rejections.
      */
     @Test
-    void addNpcsValidatesAllRowsBeforeSkippingAndBulkRemovalsDeduplicate() {
+    void bulkRemovalsDeduplicateCaseInsensitiveIdentities() {
         Project project = project();
 
-        // Malformed fields on an already-existing identity still reject the whole batch.
-        Project.Result badExistingFormId = project.addNpcMorphAssignments(List.of(
-                new NpcMorphAssignmentSnapshot("Lydia", "Skyrim.esm", "HousecarlWhiterun", "NordRace",
-                        "ZZ000001", List.of())));
-        assertTrue(badExistingFormId.isRejected());
-        assertEquals(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_FORM_ID_INVALID,
-                badExistingFormId.getDiagnostic().getCode());
-
-        Project.Result badNewPlugin = project.addNpcMorphAssignments(List.of(
-                new NpcMorphAssignmentSnapshot("New", "Bad|Mod.esp", "NewEd", "NordRace", "000001", List.of())));
-        assertTrue(badNewPlugin.isRejected());
-        assertEquals(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_PLUGIN_INVALID,
-                badNewPlugin.getDiagnostic().getCode());
-
-        // Surrounding whitespace trims before existing-identity matching so an existing NPC is skipped cleanly.
-        Project.Result trimmedExisting = project.addNpcMorphAssignments(List.of(
-                new NpcMorphAssignmentSnapshot("  ", " Skyrim.esm ", " HousecarlWhiterun ", " NordRace ",
-                        "000A2C94", List.of("MissingPreset"))));
-        assertFalse(trimmedExisting.isRejected());
-        assertSame(project, trimmedExisting.getProject());
-
-        // Case-insensitive duplicate removal names deduplicate against this aggregate without false NOT_FOUND.
         Project.Result removedPresets = project.removeSliderPresets(List.of("Alpha", "alpha"));
         assertFalse(removedPresets.isRejected());
         assertEquals(List.of("Beta"), names(removedPresets.getProject().getSliderPresets()));

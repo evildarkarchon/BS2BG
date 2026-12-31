@@ -543,8 +543,6 @@ final class DefaultProjectSession implements ProjectSession {
                         authoredNpc.getFormId()));
             if (edit instanceof NpcMorphAssignmentEdits.AddNpc npc)
                 return outcome(project.addNpcMorphAssignment(npc.getSource()));
-            if (edit instanceof NpcMorphAssignmentEdits.AddNpcs npcs)
-                return outcome(project.addNpcMorphAssignments(npcs.getSources()));
             if (edit instanceof NpcMorphAssignmentEdits.AddSliderPreset preset)
                 return outcome(project.assignSliderPreset(
                         Project.ReferrerKey.npcMorphAssignment(preset.getIdentity()), preset.getSliderPresetName()));
@@ -558,14 +556,10 @@ final class DefaultProjectSession implements ProjectSession {
             if (edit instanceof NpcMorphAssignmentEdits.ClearSliderPresets presets)
                 return outcome(project.clearSliderPresetAssignments(
                         Project.ReferrerKey.npcMorphAssignment(presets.getIdentity())));
-            if (edit instanceof NpcMorphAssignmentEdits.ClearSliderPresetsForNpcs npcs)
-                return outcome(project.clearNpcSliderPresetAssignments(npcs.getIdentities()));
             if (edit instanceof NpcMorphAssignmentEdits.RemoveNpc npc)
                 return outcome(project.removeNpcMorphAssignment(npc.getIdentity()));
             if (edit instanceof NpcMorphAssignmentEdits.RemoveNpcs npcs)
                 return outcome(project.removeNpcMorphAssignments(npcs.getIdentities()));
-            if (edit instanceof NpcMorphAssignmentEdits.ClearNpcs)
-                return outcome(project.clearNpcMorphAssignments());
             if (edit instanceof NpcMorphAssignmentEdits.FillEmpty empty)
                 return outcome(project.fillEmptyNpcMorphAssignments(empty.getChoices()));
             if (edit instanceof CustomMorphTargetEdits.Create create)
@@ -587,8 +581,6 @@ final class DefaultProjectSession implements ProjectSession {
                 return outcome(project.removeCustomMorphTarget(delete.getName()));
             if (edit instanceof CustomMorphTargetEdits.DeleteAll all)
                 return outcome(project.removeCustomMorphTargets(all.getNames()));
-            if (edit instanceof CustomMorphTargetEdits.Clear)
-                return outcome(project.clearCustomMorphTargets());
             if (edit instanceof SliderPresetEdits.Create create)
                 return createSliderPreset(create);
             if (edit instanceof SliderPresetEdits.Duplicate duplicate)
@@ -601,8 +593,6 @@ final class DefaultProjectSession implements ProjectSession {
                 return outcome(project.removeSliderPreset(delete.getName()));
             if (edit instanceof SliderPresetEdits.DeleteAll all)
                 return outcome(project.removeSliderPresets(all.getNames()));
-            if (edit instanceof SliderPresetEdits.Clear)
-                return outcome(project.clearSliderPresets());
             if (edit instanceof SliderPresetEdits.SetUunp uunp)
                 return setSliderPresetUunp(uunp);
             if (edit instanceof SliderPresetEdits.SetSliderChoice choice)

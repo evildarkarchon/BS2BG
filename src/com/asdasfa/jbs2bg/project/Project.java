@@ -312,7 +312,8 @@ final class Project {
     }
 
     /**
-     * Name-list rewrite for a catalog clear: a non-empty list becomes empty.
+     * Name-list rewrite for clearing a referrer's Slider Preset assignments: a
+     * non-empty list becomes empty.
      */
     private static Function<List<String>, List<String>> clearedNames() {
         return names -> names.isEmpty() ? names : Collections.<String>emptyList();
@@ -505,39 +506,6 @@ final class Project {
      */
     List<NpcMorphAssignmentSnapshot> getNpcMorphAssignments() {
         return npcMorphAssignments;
-    }
-
-    /**
-     * Finds a Slider Preset by its case-insensitive logical name.
-     *
-     * @param name requested name, optionally surrounded by whitespace; null matches nothing
-     * @return the catalog value, or empty when no logical Slider Preset matches
-     */
-    Optional<SliderPresetSnapshot> findSliderPreset(String name) {
-        int index = indexOfSliderPreset(name);
-        return index < 0 ? Optional.<SliderPresetSnapshot>empty() : Optional.of(sliderPresets.get(index));
-    }
-
-    /**
-     * Finds a Custom Morph Target by its case-insensitive logical name.
-     *
-     * @param name requested name, optionally surrounded by whitespace; null matches nothing
-     * @return the value, or empty when no logical Custom Morph Target matches
-     */
-    Optional<CustomMorphTargetSnapshot> findCustomMorphTarget(String name) {
-        int index = indexOfCustomMorphTarget(name);
-        return index < 0 ? Optional.<CustomMorphTargetSnapshot>empty() : Optional.of(customMorphTargets.get(index));
-    }
-
-    /**
-     * Finds an NPC Morph Assignment by its complete case-insensitive identity.
-     *
-     * @param identity requested plugin-name/editor-ID identity; null matches nothing
-     * @return the value, or empty when no assignment has that identity
-     */
-    Optional<NpcMorphAssignmentSnapshot> findNpcMorphAssignment(NpcMorphAssignmentIdentity identity) {
-        int index = indexOfNpcMorphAssignment(identity);
-        return index < 0 ? Optional.<NpcMorphAssignmentSnapshot>empty() : Optional.of(npcMorphAssignments.get(index));
     }
 
     /**
@@ -837,18 +805,6 @@ final class Project {
     }
 
     /**
-     * Removes every Slider Preset and clears every Custom Morph Target and NPC
-     * Morph Assignment reference.
-     *
-     * @return the next aggregate, or {@code this} when the catalog is already empty
-     */
-    Project clearSliderPresets() {
-        if (sliderPresets.isEmpty())
-            return this;
-        return cascade(Collections.<SliderPresetSnapshot>emptyList(), clearedNames());
-    }
-
-    /**
      * Creates a Custom Morph Target and resolves its initial Slider Preset
      * relationships as one atomic operation. Target-name validation and duplicate
      * checking run before Slider Preset resolution.
@@ -943,17 +899,6 @@ final class Project {
     }
 
     /**
-     * Removes every Custom Morph Target.
-     *
-     * @return the next aggregate, or {@code this} when there are none
-     */
-    Project clearCustomMorphTargets() {
-        if (customMorphTargets.isEmpty())
-            return this;
-        return new Project(sliderPresets, Collections.<CustomMorphTargetSnapshot>emptyList(), npcMorphAssignments);
-    }
-
-    /**
      * Validates and adds one manually authored NPC Morph Assignment with no
      * initial Slider Preset relationships.
      *
@@ -1008,50 +953,6 @@ final class Project {
         Project added = new Project(sliderPresets, customMorphTargets,
                 sorted(npcs, NPC_MORPH_ASSIGNMENT_IDENTITY_ORDER));
         return added.assignSliderPresets(ReferrerKey.npcMorphAssignment(identity), normalized.getSliderPresetNames());
-    }
-
-    /**
-     * Validates and normalizes every source row's NPC fields first, then skips
-     * identities already present in this aggregate, rejects identities repeated
-     * within the batch, and resolves Slider Presets on newly added rows as one
-     * atomic fold.
-     *
-     * @param sources caller-filtered source values, in any order
-     * @return the next aggregate, {@code this} when every member was already
-     * present, or the first diagnostic
-     */
-    Result addNpcMorphAssignments(List<NpcMorphAssignmentSnapshot> sources) {
-        if (sources == null)
-            return Result.rejected(npcDiagnostic(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED,
-                    "Filtered NPC promotion requires copied source values."));
-        List<NpcMorphAssignmentSnapshot> normalizedSources = new ArrayList<>(sources.size());
-        for (NpcMorphAssignmentSnapshot source : sources) {
-            if (source == null)
-                return Result.rejected(npcDiagnostic(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED,
-                        "Filtered NPC promotion requires copied source values."));
-            ProjectValueRules.AuthoredNpcValidation validation = ProjectValueRules.normalizeAuthoredNpc(
-                    source.getDisplayName(), source.getPluginName(), source.getEditorId(),
-                    source.getRace(), source.getFormId(), source.getSliderPresetNames());
-            if (validation.problem() != null)
-                return Result.rejected(npcDiagnostic(validation.problem().code(), validation.problem().message()));
-            normalizedSources.add(validation.snapshot());
-        }
-        Project next = this;
-        for (NpcMorphAssignmentSnapshot source : normalizedSources) {
-            NpcMorphAssignmentIdentity identity = identityOf(source);
-            if (indexOfNpcMorphAssignment(identity) >= 0)
-                continue;
-            // Absent from this aggregate but present in the fold so far means the
-            // batch itself repeats the identity, which has its own message.
-            if (next.indexOfNpcMorphAssignment(identity) >= 0)
-                return Result.rejected(duplicateNpcMorphAssignmentIdentity(
-                        "A filtered NPC batch contains duplicate plugin-name/editor-ID identity."));
-            Result step = next.addValidatedNpcMorphAssignment(source);
-            if (step.isRejected())
-                return step;
-            next = step.getProject();
-        }
-        return Result.of(next);
     }
 
     /**
@@ -1169,35 +1070,6 @@ final class Project {
     }
 
     /**
-     * Removes every NPC Morph Assignment.
-     *
-     * @return the next aggregate, or {@code this} when there are none
-     */
-    Project clearNpcMorphAssignments() {
-        if (npcMorphAssignments.isEmpty())
-            return this;
-        return new Project(sliderPresets, customMorphTargets, Collections.<NpcMorphAssignmentSnapshot>emptyList());
-    }
-
-    /**
-     * Clears every Slider Preset assignment from the selected NPC Morph
-     * Assignments as one atomic edit; any missing identity rejects the whole
-     * selection before anything changes.
-     *
-     * @param identities caller-selected NPC identities
-     * @return the next aggregate, {@code this} when none had assignments, or the first diagnostic
-     */
-    Result clearNpcSliderPresetAssignments(List<NpcMorphAssignmentIdentity> identities) {
-        if (identities == null)
-            return Result.rejected(npcDiagnostic(ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED,
-                    "Filtered assignment clearing requires an NPC identity selection."));
-        List<ReferrerKey> keys = new ArrayList<>(identities.size());
-        for (NpcMorphAssignmentIdentity identity : identities)
-            keys.add(ReferrerKey.npcMorphAssignment(identity));
-        return clearSliderPresetAssignments(keys);
-    }
-
-    /**
      * Assigns one Slider Preset to each NPC Morph Assignment that has none, from
      * explicit caller decisions, as one fold over {@link #assignSliderPreset}. Every
      * choice is checked in order (repeated identity, then unknown NPC, then unknown
@@ -1310,26 +1182,6 @@ final class Project {
      */
     Result clearSliderPresetAssignments(ReferrerKey key) {
         return rewriteReferrer(key, clearedNames());
-    }
-
-    /**
-     * Removes every Slider Preset assignment from several referrers as one fold
-     * over {@link #clearSliderPresetAssignments(ReferrerKey)}. A repeated key is
-     * harmless; any key naming no referrer rejects the whole batch.
-     *
-     * @param keys referrers to clear
-     * @return the next aggregate, {@code this} when none had assignments, or the first not-found diagnostic
-     */
-    Result clearSliderPresetAssignments(List<ReferrerKey> keys) {
-        Objects.requireNonNull(keys, "keys");
-        Project next = this;
-        for (ReferrerKey key : keys) {
-            Result step = next.clearSliderPresetAssignments(key);
-            if (step.isRejected())
-                return step;
-            next = step.getProject();
-        }
-        return Result.of(next);
     }
 
     /**
@@ -1541,8 +1393,8 @@ final class Project {
 
     /**
      * One kind of value that references Slider Presets by name, described by how
-     * to read its names and how to rebuild it with new names. Rename, remove, and
-     * clear cascades are written once over this and applied to both kinds, so the
+     * to read its names and how to rebuild it with new names. Rename and remove
+     * cascades are written once over this and applied to both kinds, so the
      * public snapshot types need no shared interface.
      */
     private static final class Referrer<T> {

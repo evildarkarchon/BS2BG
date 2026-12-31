@@ -325,7 +325,7 @@ class ProjectSessionTest {
         assertSame(first, session.getSnapshot());
 
         session.apply(SliderPresetEdits.create("Alpha"));
-        session.apply(SliderPresetEdits.clear());
+        session.apply(SliderPresetEdits.delete("Alpha"));
         assertTrue(session.getSnapshot().isDirty());
         assertTrue(session.getSnapshot().getSliderPresets().isEmpty());
 
@@ -691,11 +691,11 @@ class ProjectSessionTest {
     }
 
     /**
-     * Verifies that Custom Morph Target delete and clear operations update only
-     * existing targets and preserve truthful rejected and unchanged outcomes.
+     * Verifies that Custom Morph Target deletion updates only existing targets
+     * and preserves truthful rejected outcomes.
      */
     @Test
-    void deletingAndClearingCustomMorphTargetsReportsTruthfulOutcomes() {
+    void deletingCustomMorphTargetsReportsTruthfulOutcomes() {
         ProjectSession session = ProjectSessions.create(emptySettings());
         session.newProject();
         session.apply(CustomMorphTargetEdits.create("Alpha"));
@@ -704,19 +704,11 @@ class ProjectSessionTest {
         ProjectOutcome deleted = session.apply(CustomMorphTargetEdits.delete("ALPHA"));
         assertInstanceOf(ChangedOutcome.class, deleted);
         assertEquals(Arrays.asList("beta|Female"), customMorphTargetNames(deleted.getSnapshot()));
+        assertTrue(deleted.getSnapshot().isDirty());
 
         ProjectOutcome missing = session.apply(CustomMorphTargetEdits.delete("missing"));
         assertCustomMorphTargetRejected(missing, ProjectDiagnosticCodes.CUSTOM_MORPH_TARGET_NOT_FOUND,
                 deleted.getSnapshot());
-
-        ProjectOutcome cleared = session.apply(CustomMorphTargetEdits.clear());
-        assertInstanceOf(ChangedOutcome.class, cleared);
-        assertTrue(cleared.getSnapshot().getCustomMorphTargets().isEmpty());
-        assertTrue(cleared.getSnapshot().isDirty());
-
-        ProjectOutcome alreadyEmpty = session.apply(CustomMorphTargetEdits.clear());
-        assertInstanceOf(UnchangedOutcome.class, alreadyEmpty);
-        assertSame(cleared.getSnapshot(), alreadyEmpty.getSnapshot());
     }
 
     /**
@@ -925,11 +917,11 @@ class ProjectSessionTest {
     }
 
     /**
-     * Verifies canonical plugin/editor ordering and truthful single, filtered-batch,
-     * and clear-all NPC Morph Assignment removal behavior.
+     * Verifies canonical plugin/editor ordering and truthful single and
+     * filtered-batch NPC Morph Assignment removal behavior.
      */
     @Test
-    void npcRemovalAndClearEditsPreserveCanonicalOrderingAndNoOps() {
+    void npcRemovalEditsPreserveCanonicalOrderingAndNoOps() {
         ProjectSession session = ProjectSessions.create(emptySettings());
         session.newProject();
         session.apply(NpcMorphAssignmentEdits.addNpc(npc("Zulu", "Skyrim.esm", "ZuluEditor")));
@@ -956,68 +948,165 @@ class ProjectSessionTest {
         assertEquals(Arrays.asList("skyrim.ESM/AlphaEditor"), npcIdentities(filtered.getSnapshot()));
         assertInstanceOf(UnchangedOutcome.class, noMatches);
         assertSame(filtered.getSnapshot(), noMatches.getSnapshot());
-
-        ProjectOutcome cleared = session.apply(NpcMorphAssignmentEdits.clearNpcs());
-        ProjectOutcome alreadyEmpty = session.apply(NpcMorphAssignmentEdits.clearNpcs());
-
-        assertInstanceOf(ChangedOutcome.class, cleared);
-        assertTrue(cleared.getSnapshot().getNpcMorphAssignments().isEmpty());
-        assertInstanceOf(UnchangedOutcome.class, alreadyEmpty);
-        assertSame(cleared.getSnapshot(), alreadyEmpty.getSnapshot());
     }
 
     /**
-     * Verifies that filtered bulk NPC promotion defensively captures caller input,
-     * skips existing identities, and validates the complete candidate before publish.
+     * Verifies that {@link ProjectSession#promoteNpcs(List)} rejects work before an
+     * active Project exists (in both aggregate and per-row outcomes), returns an
+     * unchanged clean snapshot for an empty selection, and rejects null inputs.
      */
     @Test
-    void filteredBulkNpcAddIsDefensivelyCopiedAndAtomicOnRejection() {
+    void promoteNpcsRequiresActiveProjectAndEmptySelectionRemainsClean() {
         ProjectSession session = ProjectSessions.create(emptySettings());
-        session.newProject();
-        session.apply(SliderPresetEdits.create("Alpha"));
-        List<NpcMorphAssignmentSnapshot> filteredSources = new ArrayList<>(Arrays.asList(
-                new NpcMorphAssignmentSnapshot("Beta", "Skyrim.esm", "BetaEditor", "NordRace", "100001",
-                        Arrays.asList("alpha")),
-                npc("Gamma", "Skyrim.esm", "GammaEditor")));
-        ProjectEdit request = NpcMorphAssignmentEdits.addNpcs(filteredSources);
-        filteredSources.clear();
+        ProjectSnapshot noProject = session.getSnapshot();
 
-        ProjectOutcome added = session.apply(request);
+        NpcPromotionOutcome beforeActive = session.promoteNpcs(List.of(
+                npc("Lydia", "Skyrim.esm", "HousecarlWhiterun"),
+                npc("Serana", "Dawnguard.esm", "Serana")));
+        assertInstanceOf(RejectedOutcome.class, beforeActive.getProjectOutcome());
+        assertSame(noProject, beforeActive.getSnapshot());
+        assertSame(noProject, session.getSnapshot());
+        assertEquals(ProjectDiagnosticCodes.ACTIVE_PROJECT_REQUIRED,
+                beforeActive.getProjectOutcome().getDiagnostics().getFirst().getCode());
+        assertEquals("project",
+                beforeActive.getProjectOutcome().getDiagnostics().getFirst().getSourceLocation().getElement()
+                        .orElseThrow());
+        assertEquals(2, beforeActive.getRowOutcomes().size());
+        for (ProjectOutcome row : beforeActive.getRowOutcomes()) {
+            assertInstanceOf(RejectedOutcome.class, row);
+            assertSame(noProject, row.getSnapshot());
+            assertEquals(ProjectDiagnosticCodes.ACTIVE_PROJECT_REQUIRED,
+                    row.getDiagnostics().getFirst().getCode());
+            assertEquals("project",
+                    row.getDiagnostics().getFirst().getSourceLocation().getElement().orElseThrow());
+        }
 
-        assertInstanceOf(ChangedOutcome.class, added);
-        assertEquals(Arrays.asList("Skyrim.esm/BetaEditor", "Skyrim.esm/GammaEditor"),
-                npcIdentities(added.getSnapshot()));
-        assertEquals(Arrays.asList("Alpha"),
-                added.getSnapshot().getNpcMorphAssignments().getFirst().getSliderPresetNames());
+        NpcPromotionOutcome emptyBeforeActive = session.promoteNpcs(List.of());
+        assertInstanceOf(RejectedOutcome.class, emptyBeforeActive.getProjectOutcome());
+        assertSame(noProject, emptyBeforeActive.getSnapshot());
+        assertTrue(emptyBeforeActive.getRowOutcomes().isEmpty());
 
-        ProjectOutcome duplicates = session.apply(NpcMorphAssignmentEdits.addNpcs(Arrays.asList(
-                npc("Changed", "SKYRIM.ESM", "betaeditor"),
-                npc("Changed", "SKYRIM.ESM", "gammaeditor"))));
-        assertInstanceOf(UnchangedOutcome.class, duplicates);
-        assertSame(added.getSnapshot(), duplicates.getSnapshot());
+        ProjectSnapshot clean = session.newProject().getSnapshot();
+        NpcPromotionOutcome emptyOnClean = session.promoteNpcs(List.of());
+        assertInstanceOf(UnchangedOutcome.class, emptyOnClean.getProjectOutcome());
+        assertSame(clean, emptyOnClean.getSnapshot());
+        assertSame(clean, session.getSnapshot());
+        assertFalse(emptyOnClean.getSnapshot().isDirty());
+        assertEquals(clean.getContentVersion(), emptyOnClean.getSnapshot().getContentVersion());
+        assertTrue(emptyOnClean.getRowOutcomes().isEmpty());
 
-        NpcMorphAssignmentSnapshot valid = npc("Delta", "Skyrim.esm", "DeltaEditor");
-        NpcMorphAssignmentSnapshot invalid = new NpcMorphAssignmentSnapshot("Epsilon", "Skyrim.esm",
-                "EpsilonEditor", "NordRace", "100002", Arrays.asList("Missing Preset"));
-        ProjectSnapshot beforeRejectedBatch = session.getSnapshot();
-
-        ProjectOutcome rejected = session.apply(NpcMorphAssignmentEdits.addNpcs(Arrays.asList(valid, invalid)));
-
-        assertInstanceOf(RejectedOutcome.class, rejected);
-        assertSame(beforeRejectedBatch, rejected.getSnapshot());
-        assertSame(beforeRejectedBatch, session.getSnapshot());
-        assertEquals(ProjectDiagnosticCodes.SLIDER_PRESET_NOT_FOUND, rejected.getDiagnostics().getFirst().getCode());
-        assertEquals(Arrays.asList("Skyrim.esm/BetaEditor", "Skyrim.esm/GammaEditor"),
-                npcIdentities(rejected.getSnapshot()));
+        assertThrows(NullPointerException.class, () -> session.promoteNpcs(null));
+        assertThrows(NullPointerException.class, () -> session.promoteNpcs(Arrays.asList(
+                npc("Lydia", "Skyrim.esm", "HousecarlWhiterun"), null)));
     }
 
     /**
-     * Verifies that bulk NPC addition enforces the same field rules as single-NPC
-     * authoring on both new and already-existing rows, and trims identities before
-     * checking whether an NPC is already present.
+     * Verifies that {@link ProjectSession#promoteNpcs(List)} defensively copies the
+     * caller's source list, publishes partial-success batches with ordered row
+     * outcomes bound to the single final snapshot and one content-version bump, and
+     * returns a rejected aggregate when zero rows are accepted.
      */
     @Test
-    void filteredBulkNpcAddEnforcesFieldValidationAndTrimmedIdentityMatching() {
+    void promoteNpcsCommitsPartialSuccessOnceAndRejectsWhenZeroRowsAreAccepted() {
+        ProjectSession session = ProjectSessions.create(emptySettings());
+        ProjectSnapshot clean = session.newProject().getSnapshot();
+
+        // Zero accepted on a clean Project leaves it clean with an unchanged content version.
+        NpcPromotionOutcome rejectedOnClean = session.promoteNpcs(List.of(
+                new NpcMorphAssignmentSnapshot("Bad", "Skyrim.esm", "BadEditor", "NordRace", "000001",
+                        List.of("Missing Preset"))));
+        assertInstanceOf(RejectedOutcome.class, rejectedOnClean.getProjectOutcome());
+        assertSame(clean, rejectedOnClean.getSnapshot());
+        assertSame(clean, session.getSnapshot());
+        assertFalse(rejectedOnClean.getSnapshot().isDirty());
+        assertEquals(clean.getContentVersion(), rejectedOnClean.getSnapshot().getContentVersion());
+        assertEquals(1, rejectedOnClean.getRowOutcomes().size());
+        assertRejectedWithCode(rejectedOnClean.getRowOutcomes().getFirst(),
+                ProjectDiagnosticCodes.SLIDER_PRESET_NOT_FOUND, clean);
+
+        session.apply(SliderPresetEdits.create("Alpha"));
+        session.apply(NpcMorphAssignmentEdits.addNpc(new NpcMorphAssignmentSnapshot(
+                "Lydia", "Skyrim.esm", "HousecarlWhiterun", "NordRace", "000A2C94", List.of())));
+        ProjectSnapshot beforeBatch = session.getSnapshot();
+        ProjectContentVersion beforeVersion = beforeBatch.getContentVersion();
+
+        List<NpcMorphAssignmentSnapshot> mutableBatch = new ArrayList<>(List.of(
+                new NpcMorphAssignmentSnapshot("Beta", "Skyrim.esm", "BetaEditor", "NordRace", "00100001",
+                        List.of("alpha")),
+                npc("DuplicateExisting", "SKYRIM.ESM", "housecarlwhiterun"),
+                new NpcMorphAssignmentSnapshot("UnknownPreset", "Skyrim.esm", "UnknownEditor", "NordRace", "00100002",
+                        List.of("Missing Preset")),
+                npc("DuplicateInBatch", "skyrim.ESM", "betaeditor"),
+                new NpcMorphAssignmentSnapshot("Gamma", "Dawnguard.esm", "GammaEditor", "NordRace", "00100003",
+                        List.of())));
+        NpcPromotionOutcome promoted = session.promoteNpcs(mutableBatch);
+        assertEquals(5, mutableBatch.size());
+        mutableBatch.clear();
+
+        ProjectSnapshot finalSnapshot = promoted.getSnapshot();
+        assertInstanceOf(ChangedOutcome.class, promoted.getProjectOutcome());
+        assertSame(finalSnapshot, session.getSnapshot());
+        assertTrue(finalSnapshot.isDirty());
+        assertEquals(beforeVersion.next(), finalSnapshot.getContentVersion());
+        assertEquals(List.of("Dawnguard.esm/GammaEditor", "Skyrim.esm/BetaEditor", "Skyrim.esm/HousecarlWhiterun"),
+                npcIdentities(finalSnapshot));
+        assertEquals(List.of("Alpha"), npcAssignments(finalSnapshot, "BetaEditor"));
+        assertEquals(List.of("100001"), finalSnapshot.getNpcMorphAssignments().stream()
+                .filter(item -> item.getEditorId().equals("BetaEditor"))
+                .map(NpcMorphAssignmentSnapshot::getFormId).toList());
+
+        List<ProjectDiagnostic> aggregateDiagnostics = promoted.getProjectOutcome().getDiagnostics();
+        assertEquals(List.of(
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_DUPLICATE,
+                ProjectDiagnosticCodes.SLIDER_PRESET_NOT_FOUND,
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_DUPLICATE),
+                aggregateDiagnostics.stream().map(ProjectDiagnostic::getCode).toList());
+
+        List<ProjectOutcome> rows = promoted.getRowOutcomes();
+        assertEquals(5, rows.size());
+        assertThrows(UnsupportedOperationException.class, rows::clear);
+        for (ProjectOutcome row : rows)
+            assertSame(finalSnapshot, row.getSnapshot());
+        assertInstanceOf(ChangedOutcome.class, rows.get(0));
+        assertTrue(rows.get(0).getDiagnostics().isEmpty());
+        assertNpcRejected(rows.get(1), ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_DUPLICATE, finalSnapshot);
+        assertRejectedWithCode(rows.get(2), ProjectDiagnosticCodes.SLIDER_PRESET_NOT_FOUND, finalSnapshot);
+        assertNpcRejected(rows.get(3), ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_DUPLICATE, finalSnapshot);
+        assertInstanceOf(ChangedOutcome.class, rows.get(4));
+        assertTrue(rows.get(4).getDiagnostics().isEmpty());
+
+        // A batch where every row fails duplication, unknown Slider Preset, or field validation rejects as a whole.
+        NpcPromotionOutcome allRejected = session.promoteNpcs(List.of(
+                npc("AlreadyPresent", "SKYRIM.ESM", "betaeditor"),
+                new NpcMorphAssignmentSnapshot("NoPreset", "Skyrim.esm", "NoPreset", "NordRace", "00100004",
+                        List.of("Missing Preset")),
+                new NpcMorphAssignmentSnapshot("BadForm", "Skyrim.esm", "BadForm", "NordRace", "ZZ000001",
+                        List.of())));
+        assertInstanceOf(RejectedOutcome.class, allRejected.getProjectOutcome());
+        assertSame(finalSnapshot, allRejected.getSnapshot());
+        assertSame(finalSnapshot, session.getSnapshot());
+        assertEquals(finalSnapshot.getContentVersion(), allRejected.getSnapshot().getContentVersion());
+        assertEquals(List.of(
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_DUPLICATE,
+                ProjectDiagnosticCodes.SLIDER_PRESET_NOT_FOUND,
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_FORM_ID_INVALID),
+                allRejected.getProjectOutcome().getDiagnostics().stream().map(ProjectDiagnostic::getCode).toList());
+        assertEquals(3, allRejected.getRowOutcomes().size());
+        assertNpcRejected(allRejected.getRowOutcomes().get(0),
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_DUPLICATE, finalSnapshot);
+        assertRejectedWithCode(allRejected.getRowOutcomes().get(1),
+                ProjectDiagnosticCodes.SLIDER_PRESET_NOT_FOUND, finalSnapshot);
+        assertNpcRejected(allRejected.getRowOutcomes().get(2),
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_FORM_ID_INVALID, finalSnapshot);
+    }
+
+    /**
+     * Verifies that {@link ProjectSession#promoteNpcs(List)} enforces NPC field
+     * validation before normalization, trims values with display-name fallback,
+     * and ensures rejected rows do not reserve an identity for later valid rows.
+     */
+    @Test
+    void promoteNpcsValidatesFieldsNormalizesValuesAndDoesNotReserveRejectedIdentities() {
         ProjectSession session = ProjectSessions.create(emptySettings());
         session.newProject();
         session.apply(SliderPresetEdits.create("Alpha"));
@@ -1025,35 +1114,68 @@ class ProjectSessionTest {
                 "Lydia", "Skyrim.esm", "HousecarlWhiterun", "NordRace", "000A2C94", List.of())));
         ProjectSnapshot before = session.getSnapshot();
 
-        // Malformed fields on an already-existing identity must still reject the batch.
-        ProjectOutcome badExistingPlugin = session.apply(NpcMorphAssignmentEdits.addNpcs(List.of(
-                new NpcMorphAssignmentSnapshot("Lydia", "Skyrim|Bad.esm", "HousecarlWhiterun",
-                        "NordRace", "000A2C94", List.of()))));
-        ProjectOutcome badExistingFormId = session.apply(NpcMorphAssignmentEdits.addNpcs(List.of(
-                new NpcMorphAssignmentSnapshot("Lydia", "Skyrim.esm", "HousecarlWhiterun",
-                        "NordRace", "ZZ000001", List.of()))));
-        // Malformed fields on a new row must reject the whole batch atomically.
-        ProjectOutcome badNewFormId = session.apply(NpcMorphAssignmentEdits.addNpcs(List.of(
-                new NpcMorphAssignmentSnapshot("Good", "Skyrim.esm", "GoodEditor", "NordRace", "000001", List.of()),
-                new NpcMorphAssignmentSnapshot("Bad", "Skyrim.esm", "BadEditor", "NordRace", "not-hex", List.of()))));
+        List<NpcMorphAssignmentSnapshot> invalidFields = List.of(
+                new NpcMorphAssignmentSnapshot("A", " ", "Ed1", "NordRace", "000001", List.of()),
+                new NpcMorphAssignmentSnapshot("A", "Skyrim.esm", " ", "NordRace", "000001", List.of()),
+                new NpcMorphAssignmentSnapshot("A", "Skyrim.esm", "Ed3", " ", "000001", List.of()),
+                new NpcMorphAssignmentSnapshot("A", "Skyrim.esm", "Ed4", "NordRace", " ", List.of()),
+                new NpcMorphAssignmentSnapshot("A", "A|B.esp", "Ed5", "NordRace", "000001", List.of()),
+                new NpcMorphAssignmentSnapshot("A", "A=B.esp", "Ed6", "NordRace", "000001", List.of()),
+                new NpcMorphAssignmentSnapshot("A", "A\nB.esp", "Ed7", "NordRace", "000001", List.of()),
+                new NpcMorphAssignmentSnapshot("A", "Skyrim.esm", "Ed8", "NordRace", "ZZ000001", List.of()),
+                new NpcMorphAssignmentSnapshot("A", "Skyrim.esm", "Ed9", "NordRace", "not-hex", List.of()),
+                new NpcMorphAssignmentSnapshot("A", "Skyrim.esm", "Ed10", "NordRace", "00000A2C94", List.of()));
+        List<String> expectedCodes = List.of(
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED,
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED,
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED,
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_REQUIRED,
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_PLUGIN_INVALID,
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_PLUGIN_INVALID,
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_PLUGIN_INVALID,
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_FORM_ID_INVALID,
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_FORM_ID_INVALID,
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_FORM_ID_INVALID);
 
-        assertNpcRejected(badExistingPlugin, ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_PLUGIN_INVALID, before);
-        assertNpcRejected(badExistingFormId, ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_FORM_ID_INVALID, before);
-        assertNpcRejected(badNewFormId, ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_FORM_ID_INVALID, before);
+        NpcPromotionOutcome fieldRejected = session.promoteNpcs(invalidFields);
+        assertInstanceOf(RejectedOutcome.class, fieldRejected.getProjectOutcome());
+        assertSame(before, fieldRejected.getSnapshot());
         assertSame(before, session.getSnapshot());
+        assertEquals(expectedCodes, fieldRejected.getProjectOutcome().getDiagnostics().stream()
+                .map(ProjectDiagnostic::getCode).toList());
+        for (int index = 0; index < expectedCodes.size(); index++)
+            assertNpcRejected(fieldRejected.getRowOutcomes().get(index), expectedCodes.get(index), before);
 
-        // Surrounding whitespace trims before matching existing identities (skipping Lydia) and normalizes new rows.
-        ProjectOutcome trimmedSkip = session.apply(NpcMorphAssignmentEdits.addNpcs(List.of(
+        // Rejected rows (field invalid or unknown Slider Preset) must not block a later valid row for the same NPC.
+        NpcPromotionOutcome normalized = session.promoteNpcs(List.of(
                 new NpcMorphAssignmentSnapshot("  ", " Skyrim.esm ", " HousecarlWhiterun ",
-                        " NordRace ", "000A2C94", List.of()))));
-        assertInstanceOf(UnchangedOutcome.class, trimmedSkip);
-        assertSame(before, trimmedSkip.getSnapshot());
+                        " NordRace ", "000A2C94", List.of()),
+                new NpcMorphAssignmentSnapshot("Aela Bad Form", "Skyrim.esm", "Aela",
+                        "NordRace", "ZZ01A696", List.of("alpha")),
+                new NpcMorphAssignmentSnapshot("Aela Bad Preset", "Skyrim.esm", "Aela",
+                        "NordRace", "0001A696", List.of("Missing")),
+                new NpcMorphAssignmentSnapshot("  ", " Skyrim.esm ", " Aela ",
+                        " NordRace ", "0001A696", List.of("alpha")),
+                new NpcMorphAssignmentSnapshot("Aela Duplicate", "SKYRIM.ESM", "aela",
+                        "NordRace", "0001A696", List.of())));
 
-        ProjectOutcome normalizedAdd = session.apply(NpcMorphAssignmentEdits.addNpcs(List.of(
-                new NpcMorphAssignmentSnapshot("  ", " Skyrim.esm ", " Aela ", " NordRace ",
-                        "0001A696", List.of("alpha")))));
-        assertInstanceOf(ChangedOutcome.class, normalizedAdd);
-        NpcMorphAssignmentSnapshot aela = normalizedAdd.getSnapshot().getNpcMorphAssignments().getFirst();
+        ProjectSnapshot after = normalized.getSnapshot();
+        assertInstanceOf(ChangedOutcome.class, normalized.getProjectOutcome());
+        assertSame(after, session.getSnapshot());
+        assertEquals(5, normalized.getRowOutcomes().size());
+        assertNpcRejected(normalized.getRowOutcomes().get(0),
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_DUPLICATE, after);
+        assertNpcRejected(normalized.getRowOutcomes().get(1),
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_FORM_ID_INVALID, after);
+        assertRejectedWithCode(normalized.getRowOutcomes().get(2),
+                ProjectDiagnosticCodes.SLIDER_PRESET_NOT_FOUND, after);
+        assertInstanceOf(ChangedOutcome.class, normalized.getRowOutcomes().get(3));
+        assertSame(after, normalized.getRowOutcomes().get(3).getSnapshot());
+        assertTrue(normalized.getRowOutcomes().get(3).getDiagnostics().isEmpty());
+        assertNpcRejected(normalized.getRowOutcomes().get(4),
+                ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_DUPLICATE, after);
+
+        NpcMorphAssignmentSnapshot aela = after.getNpcMorphAssignments().getFirst();
         assertEquals("Unnamed (Aela)", aela.getDisplayName());
         assertEquals("Skyrim.esm", aela.getPluginName());
         assertEquals("Aela", aela.getEditorId());
@@ -1111,50 +1233,12 @@ class ProjectSessionTest {
     }
 
     /**
-     * Verifies that a filtered assignment-clear action is one defensively copied,
-     * fully validated edit rather than a sequence of partially visible mutations.
+     * Verifies that Slider Preset rename, delete, and bulk delete cascades repair
+     * NPC Morph Assignment relationships while retaining NPC metadata and leaving
+     * the independent source value unchanged.
      */
     @Test
-    void filteredNpcAssignmentClearIsDefensivelyCopiedAndAtomic() {
-        ProjectSession session = ProjectSessions.create(emptySettings());
-        session.newProject();
-        session.apply(SliderPresetEdits.create("Alpha"));
-        session.apply(NpcMorphAssignmentEdits.addNpc(new NpcMorphAssignmentSnapshot("First", "Skyrim.esm",
-                "FirstEditor", "NordRace", "100004", Arrays.asList("Alpha"))));
-        session.apply(NpcMorphAssignmentEdits.addNpc(new NpcMorphAssignmentSnapshot("Second", "Skyrim.esm",
-                "SecondEditor", "NordRace", "100005", Arrays.asList("Alpha"))));
-        List<NpcMorphAssignmentIdentity> filtered = new ArrayList<>(Arrays.asList(
-                new NpcMorphAssignmentIdentity("SKYRIM.ESM", "firsteditor")));
-        ProjectEdit clearRequest = NpcMorphAssignmentEdits.clearSliderPresetsForNpcs(filtered);
-        filtered.clear();
-
-        ProjectOutcome cleared = session.apply(clearRequest);
-
-        assertInstanceOf(ChangedOutcome.class, cleared);
-        assertTrue(npcAssignments(cleared.getSnapshot(), "FirstEditor").isEmpty());
-        assertEquals(Arrays.asList("Alpha"), npcAssignments(cleared.getSnapshot(), "SecondEditor"));
-
-        ProjectOutcome alreadyEmpty = session.apply(NpcMorphAssignmentEdits.clearSliderPresetsForNpcs(Arrays.asList(
-                new NpcMorphAssignmentIdentity("Skyrim.esm", "firsteditor"))));
-        assertInstanceOf(UnchangedOutcome.class, alreadyEmpty);
-        assertSame(cleared.getSnapshot(), alreadyEmpty.getSnapshot());
-
-        ProjectSnapshot beforeRejected = session.getSnapshot();
-        ProjectOutcome rejected = session.apply(NpcMorphAssignmentEdits.clearSliderPresetsForNpcs(Arrays.asList(
-                new NpcMorphAssignmentIdentity("Skyrim.esm", "secondeditor"),
-                new NpcMorphAssignmentIdentity("Missing.esm", "MissingEditor"))));
-
-        assertNpcRejected(rejected, ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_NOT_FOUND, beforeRejected);
-        assertSame(beforeRejected, session.getSnapshot());
-        assertEquals(Arrays.asList("Alpha"), npcAssignments(rejected.getSnapshot(), "SecondEditor"));
-    }
-
-    /**
-     * Verifies that Slider Preset cascades repair Project NPC relationships while
-     * retaining NPC metadata and leaving the independent source value unchanged.
-     */
-    @Test
-    void sliderPresetRenameDeleteAndClearCascadeToNpcAssignmentsOnly() {
+    void sliderPresetRenameDeleteAndDeleteAllCascadeToNpcAssignmentsOnly() {
         ProjectSession session = ProjectSessions.create(emptySettings());
         session.newProject();
         session.apply(SliderPresetEdits.create("Alpha"));
@@ -1178,10 +1262,10 @@ class ProjectSessionTest {
         assertEquals(Arrays.asList("beta"), npcAssignments(deleted.getSnapshot(), "HousecarlWhiterun"));
         assertEquals(Arrays.asList("Alpha", "beta"), source.getSliderPresetNames());
 
-        ProjectOutcome cleared = session.apply(SliderPresetEdits.clear());
-        assertInstanceOf(ChangedOutcome.class, cleared);
-        assertEquals(1, cleared.getSnapshot().getNpcMorphAssignments().size());
-        assertTrue(npcAssignments(cleared.getSnapshot(), "HousecarlWhiterun").isEmpty());
+        ProjectOutcome bulkDeleted = session.apply(SliderPresetEdits.deleteAll(List.of("beta")));
+        assertInstanceOf(ChangedOutcome.class, bulkDeleted);
+        assertEquals(1, bulkDeleted.getSnapshot().getNpcMorphAssignments().size());
+        assertTrue(npcAssignments(bulkDeleted.getSnapshot(), "HousecarlWhiterun").isEmpty());
         assertEquals(Arrays.asList("Alpha", "beta"), source.getSliderPresetNames());
     }
 
@@ -1194,7 +1278,8 @@ class ProjectSessionTest {
         ProjectSession session = ProjectSessions.create(emptySettings());
         ProjectSnapshot noProject = session.getSnapshot();
 
-        ProjectOutcome beforeActiveProject = session.apply(NpcMorphAssignmentEdits.clearNpcs());
+        ProjectOutcome beforeActiveProject = session.apply(
+                NpcMorphAssignmentEdits.removeNpcs(Collections.<NpcMorphAssignmentIdentity>emptyList()));
 
         assertInstanceOf(RejectedOutcome.class, beforeActiveProject);
         assertSame(noProject, beforeActiveProject.getSnapshot());
@@ -1203,12 +1288,8 @@ class ProjectSessionTest {
 
         ProjectSnapshot clean = session.newProject().getSnapshot();
         List<ProjectOutcome> noOps = Arrays.asList(
-                session.apply(NpcMorphAssignmentEdits.addNpcs(Collections.<NpcMorphAssignmentSnapshot>emptyList())),
                 session.apply(NpcMorphAssignmentEdits.removeNpcs(Collections.<NpcMorphAssignmentIdentity>emptyList())),
-                session.apply(NpcMorphAssignmentEdits.clearSliderPresetsForNpcs(
-                        Collections.<NpcMorphAssignmentIdentity>emptyList())),
-                session.apply(NpcMorphAssignmentEdits.fillEmpty(Collections.<NpcSliderPresetChoice>emptyList())),
-                session.apply(NpcMorphAssignmentEdits.clearNpcs()));
+                session.apply(NpcMorphAssignmentEdits.fillEmpty(Collections.<NpcSliderPresetChoice>emptyList())));
 
         for (ProjectOutcome outcome : noOps) {
             assertInstanceOf(UnchangedOutcome.class, outcome);
@@ -1281,11 +1362,11 @@ class ProjectSessionTest {
     }
 
     /**
-     * Verifies that Slider Preset delete and clear operations remove every affected
-     * Custom Morph Target relationship in the same published snapshot.
+     * Verifies that Slider Preset single and bulk delete operations remove every
+     * affected Custom Morph Target relationship in the same published snapshot.
      */
     @Test
-    void deletingAndClearingSliderPresetsCascadeToEveryCustomMorphTargetRelationship() {
+    void deletingAndBulkDeletingSliderPresetsCascadeToEveryCustomMorphTargetRelationship() {
         ProjectSession session = ProjectSessions.create(emptySettings());
         session.newProject();
         session.apply(SliderPresetEdits.create("Alpha"));
@@ -1305,14 +1386,14 @@ class ProjectSessionTest {
                 afterDelete.getCustomMorphTargets().getFirst().getSliderPresetNames());
         assertTrue(afterDelete.getCustomMorphTargets().get(1).getSliderPresetNames().isEmpty());
 
-        ProjectOutcome cleared = session.apply(SliderPresetEdits.clear());
-        ProjectSnapshot afterClear = cleared.getSnapshot();
+        ProjectOutcome bulkDeleted = session.apply(SliderPresetEdits.deleteAll(List.of("beta")));
+        ProjectSnapshot afterBulkDelete = bulkDeleted.getSnapshot();
 
-        assertInstanceOf(ChangedOutcome.class, cleared);
-        assertTrue(afterClear.getSliderPresets().isEmpty());
-        assertTrue(afterClear.getCustomMorphTargets().getFirst().getSliderPresetNames().isEmpty());
-        assertTrue(afterClear.getCustomMorphTargets().get(1).getSliderPresetNames().isEmpty());
-        assertSame(afterClear, session.getSnapshot());
+        assertInstanceOf(ChangedOutcome.class, bulkDeleted);
+        assertTrue(afterBulkDelete.getSliderPresets().isEmpty());
+        assertTrue(afterBulkDelete.getCustomMorphTargets().getFirst().getSliderPresetNames().isEmpty());
+        assertTrue(afterBulkDelete.getCustomMorphTargets().get(1).getSliderPresetNames().isEmpty());
+        assertSame(afterBulkDelete, session.getSnapshot());
     }
 
     /**
@@ -1444,11 +1525,11 @@ class ProjectSessionTest {
     }
 
     /**
-     * Verifies that delete and clear update only an existing catalog and preserve
-     * the exact prior snapshot for absent targets or an already-empty catalog.
+     * Verifies that Slider Preset deletion updates only an existing catalog and
+     * preserves the exact prior snapshot for absent targets.
      */
     @Test
-    void deletingAndClearingSliderPresetsReportsTruthfulOutcomes() {
+    void deletingSliderPresetsReportsTruthfulOutcomes() {
         ProjectSession session = ProjectSessions.create(emptySettings());
         session.newProject();
         session.apply(SliderPresetEdits.create("Alpha"));
@@ -1457,19 +1538,11 @@ class ProjectSessionTest {
         ProjectOutcome deleted = session.apply(SliderPresetEdits.delete("ALPHA"));
         assertInstanceOf(ChangedOutcome.class, deleted);
         assertEquals(Arrays.asList("beta"), sliderPresetNames(deleted.getSnapshot()));
+        assertTrue(deleted.getSnapshot().isDirty());
 
         ProjectOutcome missing = session.apply(SliderPresetEdits.delete("missing"));
         assertRejectedWithCode(missing, ProjectDiagnosticCodes.SLIDER_PRESET_NOT_FOUND,
                 deleted.getSnapshot());
-
-        ProjectOutcome cleared = session.apply(SliderPresetEdits.clear());
-        assertInstanceOf(ChangedOutcome.class, cleared);
-        assertTrue(cleared.getSnapshot().getSliderPresets().isEmpty());
-        assertTrue(cleared.getSnapshot().isDirty());
-
-        ProjectOutcome alreadyEmpty = session.apply(SliderPresetEdits.clear());
-        assertInstanceOf(UnchangedOutcome.class, alreadyEmpty);
-        assertSame(cleared.getSnapshot(), alreadyEmpty.getSnapshot());
     }
 
     /**

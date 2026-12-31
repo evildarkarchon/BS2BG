@@ -1,13 +1,13 @@
 package com.asdasfa.jbs2bg.workbench;
 
 import java.nio.file.Path;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
 
 import com.asdasfa.jbs2bg.project.DiagnosticSeverity;
 import com.asdasfa.jbs2bg.project.FailedOutcome;
-import com.asdasfa.jbs2bg.project.NpcMorphAssignmentEdits;
 import com.asdasfa.jbs2bg.project.NpcMorphAssignmentSnapshot;
 import com.asdasfa.jbs2bg.project.NpcPromotionOutcome;
 import com.asdasfa.jbs2bg.project.ProjectDiagnostic;
@@ -87,11 +87,7 @@ public final class RefusingEditSession implements ProjectSession {
     public ProjectOutcome apply(ProjectEdit edit) {
         if (!refuse)
             return delegate.apply(edit);
-        List<ProjectDiagnostic> diagnostics = List.of(new ProjectDiagnostic("TEST_MORPH_REMOVE",
-                DiagnosticSeverity.ERROR, new SourceLocation(Optional.empty(), Optional.of("custom-target"),
-                OptionalInt.empty(), OptionalInt.empty()), "The target could not be removed."));
-        return failed ? new FailedOutcome(delegate.getSnapshot(), diagnostics)
-                : new RejectedOutcome(delegate.getSnapshot(), diagnostics);
+        return armedRefusal();
     }
 
     /** Preserves the armed refusal for bulk NPC edits as well as single edits. */
@@ -99,7 +95,16 @@ public final class RefusingEditSession implements ProjectSession {
     public NpcPromotionOutcome promoteNpcs(List<NpcMorphAssignmentSnapshot> sources) {
         if (!refuse)
             return delegate.promoteNpcs(sources);
-        ProjectOutcome refusal = apply(NpcMorphAssignmentEdits.addNpcs(sources));
-        return new NpcPromotionOutcome(refusal, java.util.Collections.nCopies(sources.size(), refusal));
+        ProjectOutcome refusal = armedRefusal();
+        return new NpcPromotionOutcome(refusal, Collections.nCopies(sources.size(), refusal));
+    }
+
+    /** Builds the armed rejected or failed outcome against the current delegate snapshot. */
+    private ProjectOutcome armedRefusal() {
+        List<ProjectDiagnostic> diagnostics = List.of(new ProjectDiagnostic("TEST_MORPH_REMOVE",
+                DiagnosticSeverity.ERROR, new SourceLocation(Optional.empty(), Optional.of("custom-target"),
+                OptionalInt.empty(), OptionalInt.empty()), "The target could not be removed."));
+        return failed ? new FailedOutcome(delegate.getSnapshot(), diagnostics)
+                : new RejectedOutcome(delegate.getSnapshot(), diagnostics);
     }
 }

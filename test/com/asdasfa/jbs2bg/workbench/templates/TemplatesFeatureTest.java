@@ -694,11 +694,7 @@ class TemplatesFeatureTest {
         public ProjectOutcome apply(ProjectEdit edit) {
             if (!failEdits)
                 return delegate.apply(edit);
-            ProjectDiagnostic diagnostic = new ProjectDiagnostic("TEST_SLIDER_EDIT_FAILURE",
-                    DiagnosticSeverity.ERROR, new SourceLocation(Optional.empty(),
-                    Optional.of("slider-preset.slider-choice"), OptionalInt.empty(), OptionalInt.empty()),
-                    "The test Slider choice could not be edited.");
-            return new FailedOutcome(delegate.getSnapshot(), List.of(diagnostic));
+            return armedFailure();
         }
 
         /** Applies the same deterministic failure to bulk NPC edits when armed. */
@@ -706,8 +702,17 @@ class TemplatesFeatureTest {
         public NpcPromotionOutcome promoteNpcs(List<NpcMorphAssignmentSnapshot> sources) {
             if (!failEdits)
                 return delegate.promoteNpcs(sources);
-            ProjectOutcome failure = apply(NpcMorphAssignmentEdits.addNpcs(sources));
+            ProjectOutcome failure = armedFailure();
             return new NpcPromotionOutcome(failure, java.util.Collections.nCopies(sources.size(), failure));
+        }
+
+        /** Builds the armed environmental failure outcome against the current delegate snapshot. */
+        private ProjectOutcome armedFailure() {
+            ProjectDiagnostic diagnostic = new ProjectDiagnostic("TEST_SLIDER_EDIT_FAILURE",
+                    DiagnosticSeverity.ERROR, new SourceLocation(Optional.empty(),
+                    Optional.of("slider-preset.slider-choice"), OptionalInt.empty(), OptionalInt.empty()),
+                    "The test Slider choice could not be edited.");
+            return new FailedOutcome(delegate.getSnapshot(), List.of(diagnostic));
         }
     }
 }

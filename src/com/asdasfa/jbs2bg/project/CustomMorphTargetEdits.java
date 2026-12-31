@@ -9,8 +9,6 @@ import java.util.List;
  * atomically by {@link ProjectSession#apply(ProjectEdit)}.
  */
 public final class CustomMorphTargetEdits {
-    private static final CustomMorphTargetEdit CLEAR = new Clear();
-
     private CustomMorphTargetEdits() {
     }
 
@@ -98,15 +96,6 @@ public final class CustomMorphTargetEdits {
      */
     public static ProjectEdit deleteAll(List<String> names) {
         return new DeleteAll(names);
-    }
-
-    /**
-     * Requests removal of every Custom Morph Target from the active Project.
-     *
-     * @return the immutable clear request
-     */
-    public static ProjectEdit clear() {
-        return CLEAR;
     }
 
     /**
@@ -311,14 +300,6 @@ public final class CustomMorphTargetEdits {
         /** @return immutable selected names, or null when omitted */
         List<String> getNames() {
             return names;
-        }
-    }
-
-    /**
-     * Immutable clear request interpreted only by the ProjectSession module.
-     */
-    static final class Clear implements CustomMorphTargetEdit {
-        private Clear() {
         }
     }
 }

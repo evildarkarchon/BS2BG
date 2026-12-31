@@ -8,8 +8,6 @@ import java.util.List;
  * {@link ProjectSession#apply(ProjectEdit)}.
  */
 public final class NpcMorphAssignmentEdits {
-    private static final NpcMorphAssignmentEdit CLEAR_NPCS = new ClearNpcs();
-
     private NpcMorphAssignmentEdits() {
     }
 
@@ -39,18 +37,6 @@ public final class NpcMorphAssignmentEdits {
      */
     public static ProjectEdit addNpc(NpcMorphAssignmentSnapshot source) {
         return new AddNpc(source);
-    }
-
-    /**
-     * Requests one atomic promotion of caller-filtered NPC source values. Existing
-     * Project identities are treated as no-ops; every new source is validated
-     * before any are published.
-     *
-     * @param sources caller-filtered immutable NPC source values
-     * @return an immutable bulk NPC-add request
-     */
-    public static ProjectEdit addNpcs(List<NpcMorphAssignmentSnapshot> sources) {
-        return new AddNpcs(sources);
     }
 
     /**
@@ -98,16 +84,6 @@ public final class NpcMorphAssignmentEdits {
     }
 
     /**
-     * Requests one atomic assignment clear for caller-filtered NPC identities.
-     *
-     * @param identities caller-selected NPC Morph Assignment identities
-     * @return an immutable filtered assignment-clear request
-     */
-    public static ProjectEdit clearSliderPresetsForNpcs(List<NpcMorphAssignmentIdentity> identities) {
-        return new ClearSliderPresetsForNpcs(identities);
-    }
-
-    /**
      * Requests removal of one NPC Morph Assignment by logical identity.
      *
      * @param identity existing NPC Morph Assignment identity
@@ -125,15 +101,6 @@ public final class NpcMorphAssignmentEdits {
      */
     public static ProjectEdit removeNpcs(List<NpcMorphAssignmentIdentity> identities) {
         return new RemoveNpcs(identities);
-    }
-
-    /**
-     * Requests removal of every NPC Morph Assignment from the active Project.
-     *
-     * @return the immutable clear request
-     */
-    public static ProjectEdit clearNpcs() {
-        return CLEAR_NPCS;
     }
 
     /**
@@ -216,29 +183,6 @@ public final class NpcMorphAssignmentEdits {
          */
         NpcMorphAssignmentSnapshot getSource() {
             return source;
-        }
-    }
-
-    /**
-     * Immutable filtered bulk NPC-add request interpreted only by ProjectSession.
-     */
-    static final class AddNpcs implements NpcMorphAssignmentEdit {
-        private final List<NpcMorphAssignmentSnapshot> sources;
-
-        /**
-         * Defensively copies the caller's filtered selection before apply time.
-         *
-         * @param sources selected immutable source values, or null for validation
-         */
-        AddNpcs(List<NpcMorphAssignmentSnapshot> sources) {
-            this.sources = sources == null ? null : ImmutableValues.copyOf(sources, "sources");
-        }
-
-        /**
-         * @return immutable filtered source values, or null when omitted
-         */
-        List<NpcMorphAssignmentSnapshot> getSources() {
-            return sources;
         }
     }
 
@@ -366,29 +310,6 @@ public final class NpcMorphAssignmentEdits {
     }
 
     /**
-     * Immutable filtered assignment-clear request interpreted by ProjectSession.
-     */
-    static final class ClearSliderPresetsForNpcs implements NpcMorphAssignmentEdit {
-        private final List<NpcMorphAssignmentIdentity> identities;
-
-        /**
-         * Defensively copies the caller's filtered identity selection.
-         *
-         * @param identities selected identities, or null for session validation
-         */
-        ClearSliderPresetsForNpcs(List<NpcMorphAssignmentIdentity> identities) {
-            this.identities = identities == null ? null : ImmutableValues.copyOf(identities, "identities");
-        }
-
-        /**
-         * @return immutable selected identities, or null when omitted
-         */
-        List<NpcMorphAssignmentIdentity> getIdentities() {
-            return identities;
-        }
-    }
-
-    /**
      * Immutable single-NPC removal request interpreted only by ProjectSession.
      */
     static final class RemoveNpc implements NpcMorphAssignmentEdit {
@@ -431,14 +352,6 @@ public final class NpcMorphAssignmentEdits {
          */
         List<NpcMorphAssignmentIdentity> getIdentities() {
             return identities;
-        }
-    }
-
-    /**
-     * Immutable clear-all-NPC request interpreted only by ProjectSession.
-     */
-    static final class ClearNpcs implements NpcMorphAssignmentEdit {
-        private ClearNpcs() {
         }
     }
 
