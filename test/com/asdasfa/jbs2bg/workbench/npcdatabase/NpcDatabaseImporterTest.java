@@ -17,7 +17,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import com.asdasfa.jbs2bg.project.ProjectSessions;
+import com.asdasfa.jbs2bg.project.ProjectSession;
 import com.asdasfa.jbs2bg.testing.ManualExecutor;
 import com.asdasfa.jbs2bg.workbench.WorkbenchProjectFlow;
 import com.asdasfa.jbs2bg.workbench.jobs.JobCoordinator;
@@ -50,7 +50,7 @@ class NpcDatabaseImporterTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         NpcDatabaseFeature feature = new NpcDatabaseFeature(new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(emptySettings())), Clock.fixed(Instant.parse("2026-08-29T20:00:00Z"),
+                ProjectSession.create(emptySettings())), Clock.fixed(Instant.parse("2026-08-29T20:00:00Z"),
                 ZoneOffset.UTC));
         List<NpcDatabaseFeature.Frame> publications = new ArrayList<>();
         boolean[] cancellationRequested = {false};

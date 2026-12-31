@@ -6,7 +6,6 @@ import java.util.Objects;
 import com.asdasfa.jbs2bg.data.Settings;
 import com.asdasfa.jbs2bg.data.SettingsTestSupport;
 import com.asdasfa.jbs2bg.project.ProjectSession;
-import com.asdasfa.jbs2bg.project.ProjectSessions;
 
 /**
  * One test fixture that builds the {@link WorkbenchEnvironment} and the {@link ProjectSession} from the same isolated
@@ -124,6 +123,6 @@ public final class WorkbenchTestEnvironment {
 
     /** @return a new session reading the same store through its read-only snapshot view */
     public ProjectSession newSession() {
-        return ProjectSessions.create(settings::snapshot);
+        return ProjectSession.create(settings::snapshot);
     }
 }

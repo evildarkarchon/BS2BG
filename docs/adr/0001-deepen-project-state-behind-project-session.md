@@ -1,7 +1,7 @@
 ---
-status: accepted; superseded by ADR-0003 for the Java 25 baseline and ADR-0006 for partial-success NPC Database promotion
+status: accepted; superseded by ADR-0003 for the Java 25 baseline, ADR-0006 for partial-success NPC Database promotion, and ADR-0014 for open ProjectEdit extensibility / EDIT_UNSUPPORTED
 date: 2026-08-26
-amended: 2026-09-26
+amended: 2026-12-31
 ---
 
 # Deepen Project state behind ProjectSession
@@ -18,6 +18,10 @@ amended: 2026-09-26
 > by placing the immutable `Project` aggregate behind the same seam; it does not replace it.
 > [ADR-0006](0006-partial-success-npc-database-promotion.md) adds one narrow batch entry for ordered partial-success
 > NPC Database promotion; ordinary atomic edits continue through `apply(ProjectEdit)`.
+> [ADR-0014](0014-seal-project-outcome-and-project-edit.md) seals `ProjectOutcome` and `ProjectEdit` on the Java 25
+> baseline, retires open `ProjectEdit` extensibility / `EDIT_UNSUPPORTED` in favor of closed record-backed edit
+> families, folds `ProjectSessions.create` onto `ProjectSession.create`, and localizes synthesized-default
+> save-omission on `SliderChoiceSnapshot`.
 
 BS2BG will replace the shallow, publicly mutable `Data` state and controller-owned lifecycle rules with one JavaFX-independent `ProjectSession` module. Its small interface exposes immutable snapshots, explicit lifecycle operations, and one `apply(ProjectEdit)` entry; typed outcomes distinguish changed, unchanged, rejected, and failed operations and carry structured diagnostics. The implementation owns Project mutations, referential-integrity cascades, dirty and file identity transitions, atomic new/open/save behavior, BodySlide XML imports, canonical ordering, and atomic bulk edits, preserving Java 8 and semantic compatibility with existing `.jbs2bg` files.
 

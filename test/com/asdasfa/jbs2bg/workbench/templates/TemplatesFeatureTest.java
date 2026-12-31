@@ -31,7 +31,6 @@ import com.asdasfa.jbs2bg.project.ProjectEdit;
 import com.asdasfa.jbs2bg.project.ProjectOperationContext;
 import com.asdasfa.jbs2bg.project.ProjectOutcome;
 import com.asdasfa.jbs2bg.project.ProjectSession;
-import com.asdasfa.jbs2bg.project.ProjectSessions;
 import com.asdasfa.jbs2bg.project.SliderChoiceSnapshot;
 import com.asdasfa.jbs2bg.project.SliderPresetEdits;
 import com.asdasfa.jbs2bg.project.SliderPresetImportOutcome;
@@ -71,7 +70,7 @@ class TemplatesFeatureTest {
     @Test
     void declaresProjectEditsAsMutationsAndBrowsingAsLocal() {
         TemplatesFeature feature = new TemplatesFeature(new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot)), settings::snapshot, Clock.systemUTC());
+                ProjectSession.create(settings::snapshot)), settings::snapshot, Clock.systemUTC());
 
         for (TemplatesFeature.Intent mutation : List.of(
                 new TemplatesFeature.Create("Alpha"),
@@ -105,7 +104,7 @@ class TemplatesFeatureTest {
     @Test
     void profileSwitchRebuildsSynthesizedChoicesAndPublishesExactPreview() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         TemplatesFeature feature = new TemplatesFeature(projectFlow, settings::snapshot,
                 Clock.fixed(Instant.parse("2026-08-31T12:00:00Z"), ZoneOffset.UTC));
@@ -140,7 +139,7 @@ class TemplatesFeatureTest {
     @Test
     void rowEnableEditDistinguishesChangedFromUnchangedAndPreservesSelection() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         TemplatesFeature feature = new TemplatesFeature(projectFlow, settings::snapshot,
                 Clock.fixed(Instant.parse("2026-08-31T12:00:00Z"), ZoneOffset.UTC));
@@ -165,7 +164,7 @@ class TemplatesFeatureTest {
     @Test
     void rowRangeEditPublishesPreviewAndRetainsAcceptedStateAfterValidationRejection() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         TemplatesFeature feature = new TemplatesFeature(projectFlow, settings::snapshot,
                 Clock.fixed(Instant.parse("2026-08-31T12:00:00Z"), ZoneOffset.UTC));
@@ -193,7 +192,7 @@ class TemplatesFeatureTest {
         SettingsTestSupport.replaceStandardOutput(settings, Map.of("Overflow", Float.valueOf(Float.MAX_VALUE)),
                 List.of());
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.setSliderChoice("Alpha", new SliderChoiceSnapshot(
                 "Overflow", false, Integer.valueOf(10), Integer.valueOf(200),
@@ -223,7 +222,7 @@ class TemplatesFeatureTest {
     @Test
     void gangOperationsAreAtomicEnabledOnlyAndMutuallyExclusive() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.setSliderChoice("Alpha",
                 new SliderChoiceSnapshot("Arms", true, Integer.valueOf(10), Integer.valueOf(90), 10, 90,
@@ -266,7 +265,7 @@ class TemplatesFeatureTest {
      */
     @Test
     void failedRowEditPreservesSelectionAndLastCommittedEditorFrame() {
-        FailingApplySession session = new FailingApplySession(ProjectSessions.create(settings::snapshot));
+        FailingApplySession session = new FailingApplySession(ProjectSession.create(settings::snapshot));
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview", session);
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         session.failEdits();
@@ -296,7 +295,7 @@ class TemplatesFeatureTest {
     @Test
     void createPublishesAndSelectsTheReturnedSliderPresetIdentity() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         projectFlow.apply(SliderPresetEdits.create("Gamma"));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         TemplatesFeature feature = new TemplatesFeature(projectFlow, settings::snapshot,
@@ -316,7 +315,7 @@ class TemplatesFeatureTest {
     @Test
     void createSelectionClearsThePreviousPresetGangAndRename() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         TemplatesFeature feature = new TemplatesFeature(projectFlow, settings::snapshot,
                 Clock.fixed(Instant.parse("2026-08-31T12:00:00Z"), ZoneOffset.UTC));
@@ -338,7 +337,7 @@ class TemplatesFeatureTest {
     @Test
     void filteringOutTheSelectionNeverSilentlyRestoresOrRetargetsIt() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.create("Beta"));
         TemplatesFeature feature = new TemplatesFeature(projectFlow, settings::snapshot,
@@ -364,7 +363,7 @@ class TemplatesFeatureTest {
     @Test
     void typeAheadUsesVisibleSortedOrderPreservesDiagnosticsAndRejectsMisses() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.create("Beta"));
         projectFlow.apply(SliderPresetEdits.create("Bravo"));
@@ -406,7 +405,7 @@ class TemplatesFeatureTest {
     @Test
     void typeAheadSelectionClearsThePreviousPresetGangAndRenameOnlyWhenSelectionChanges() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.create("Beta"));
         TemplatesFeature feature = new TemplatesFeature(projectFlow, settings::snapshot,
@@ -437,7 +436,7 @@ class TemplatesFeatureTest {
     @Test
     void duplicateCopiesTheSelectedSliderPresetAndSelectsTheCopy() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.setUunp("Alpha", true));
         TemplatesFeature feature = new TemplatesFeature(projectFlow, settings::snapshot,
@@ -456,7 +455,7 @@ class TemplatesFeatureTest {
     @Test
     void duplicateSelectionClearsTheSourcePresetGangAndRename() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         TemplatesFeature feature = new TemplatesFeature(projectFlow, settings::snapshot,
                 Clock.fixed(Instant.parse("2026-08-31T12:00:00Z"), ZoneOffset.UTC));
@@ -478,7 +477,7 @@ class TemplatesFeatureTest {
     @Test
     void inlineRenameRetainsRejectedDraftThenPublishesReferentialCascade() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.create("Beta"));
         projectFlow.apply(CustomMorphTargetEdits.create("All|Female", List.of("Alpha")));
@@ -514,7 +513,7 @@ class TemplatesFeatureTest {
     @Test
     void selectingAnotherPresetCancelsThePreviousInlineRename() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.create("Beta"));
         TemplatesFeature feature = new TemplatesFeature(projectFlow, settings::snapshot,
@@ -538,7 +537,7 @@ class TemplatesFeatureTest {
     @Test
     void confirmedRemoveDeletesTheCapturedIdentityWithoutRetargetingSelection() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.create("Beta"));
         projectFlow.apply(CustomMorphTargetEdits.create("All|Female", List.of("Alpha", "Beta")));
@@ -569,7 +568,7 @@ class TemplatesFeatureTest {
     @Test
     void confirmedClearVisiblePreservesHiddenSliderPresetsAndRelationships() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.create("Beta"));
         projectFlow.apply(SliderPresetEdits.create("Gamma"));
@@ -601,7 +600,7 @@ class TemplatesFeatureTest {
     @Test
     void dispatchReturnsTheCommittedFrame() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         TemplatesFeature feature = new TemplatesFeature(projectFlow, settings::snapshot,
                 Clock.fixed(Instant.parse("2026-08-31T12:00:00Z"), ZoneOffset.UTC));
 

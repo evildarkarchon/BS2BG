@@ -29,6 +29,7 @@ import com.asdasfa.jbs2bg.project.ProjectSession;
 import com.asdasfa.jbs2bg.project.ProjectSnapshot;
 import com.asdasfa.jbs2bg.project.RejectedOutcome;
 import com.asdasfa.jbs2bg.project.SliderPresetImportOutcome;
+import com.asdasfa.jbs2bg.project.UnchangedOutcome;
 import com.asdasfa.jbs2bg.workbench.jobs.JobCoordinator;
 
 /**
@@ -75,18 +76,20 @@ public final class WorkbenchProjectFlow {
      * cancelling.
      */
     private static boolean isProjectReplacement(ProjectOutcome outcome) {
-        return !(outcome instanceof FailedOutcome)
-                && !(outcome instanceof RejectedOutcome)
-                && !(outcome instanceof CancelledOutcome);
+        return switch (outcome) {
+            case ChangedOutcome _, UnchangedOutcome _ -> true;
+            case RejectedOutcome _, FailedOutcome _, CancelledOutcome _ -> false;
+        };
     }
 
     /**
      * Reports whether persistence produced a usable clean Project rather than cancellation, rejection, or failure.
      */
     private static boolean completedSuccessfully(ProjectOutcome outcome) {
-        return !(outcome instanceof CancelledOutcome) && !(outcome instanceof FailedOutcome)
-                && !(outcome instanceof RejectedOutcome)
-                && !outcome.getSnapshot().isDirty();
+        return switch (outcome) {
+            case ChangedOutcome _, UnchangedOutcome _ -> !outcome.getSnapshot().isDirty();
+            case RejectedOutcome _, FailedOutcome _, CancelledOutcome _ -> false;
+        };
     }
 
     /**
@@ -118,32 +121,11 @@ public final class WorkbenchProjectFlow {
     }
 
     /**
-     * Classifies one typed Project outcome into durable job disposition, effects, and diagnostics.
+     * Classifies one typed Open outcome into durable job disposition, effects, and diagnostics.
      */
     private static JobCoordinator.Result<ProjectOutcome> openResult(ProjectOutcome outcome,
                                                                     Optional<String> staleReason) {
-        List<JobCoordinator.Diagnostic> diagnostics = outcome.getDiagnostics().stream()
-                .map(WorkbenchProjectFlow::jobDiagnostic)
-                .toList();
-        if (staleReason.isPresent()) {
-            List<JobCoordinator.Diagnostic> staleDiagnostics = new java.util.ArrayList<>(diagnostics);
-            staleDiagnostics.add(new JobCoordinator.Diagnostic("STALE_RESULT",
-                    "Open result was not published because " + staleReason.orElseThrow() + ".",
-                    Optional.empty()));
-            return JobCoordinator.Result.completedWithIssues(outcome, "Open result was stale.", List.of(),
-                    staleDiagnostics);
-        }
-        if (outcome instanceof CancelledOutcome)
-            return JobCoordinator.Result.cancelled(outcome, "Open Project cancelled.", List.of(), diagnostics);
-        if (outcome instanceof FailedOutcome || outcome instanceof RejectedOutcome)
-            return JobCoordinator.Result.failed(outcome,
-                    "Open Project failed with " + diagnosticSummary(diagnostics.size()) + ".", diagnostics);
-        if (diagnostics.isEmpty())
-            return JobCoordinator.Result.completed(outcome, "Project opened.", List.of("Project published"),
-                    diagnostics);
-        return JobCoordinator.Result.completedWithIssues(outcome,
-                "Project opened with " + diagnosticSummary(diagnostics.size()) + ".",
-                List.of("Project published"), diagnostics);
+        return persistenceResult(outcome, staleReason, "Open", "opened", "Project published");
     }
 
     /**
@@ -155,28 +137,51 @@ public final class WorkbenchProjectFlow {
      */
     private static JobCoordinator.Result<ProjectOutcome> saveResult(ProjectOutcome outcome,
                                                                     Optional<String> staleReason) {
+        return persistenceResult(outcome, staleReason, "Save", "saved", "Project file replaced");
+    }
+
+    /**
+     * Classifies one typed persistence outcome (Open or Save), enforcing freshness refusal before exhaustive
+     * {@link ProjectOutcome} dispatch.
+     *
+     * @param outcome         authoritative synchronous ProjectSession result
+     * @param staleReason     freshness refusal detected at the commit boundary, when present
+     * @param actionLabel     capitalized operation label used in stale, cancelled, and failed summaries
+     * @param completedVerb   past-tense verb used in completed summaries
+     * @param committedEffect effect recorded when the outcome published or replaced persisted state
+     * @return terminal coordinator result retaining the outcome needed on the publication lane
+     */
+    private static JobCoordinator.Result<ProjectOutcome> persistenceResult(ProjectOutcome outcome,
+                                                                           Optional<String> staleReason,
+                                                                           String actionLabel,
+                                                                           String completedVerb,
+                                                                           String committedEffect) {
         List<JobCoordinator.Diagnostic> diagnostics = outcome.getDiagnostics().stream()
                 .map(WorkbenchProjectFlow::jobDiagnostic)
                 .toList();
         if (staleReason.isPresent()) {
             List<JobCoordinator.Diagnostic> staleDiagnostics = new java.util.ArrayList<>(diagnostics);
             staleDiagnostics.add(new JobCoordinator.Diagnostic("STALE_RESULT",
-                    "Save result was not published because " + staleReason.orElseThrow() + ".",
+                    actionLabel + " result was not published because " + staleReason.orElseThrow() + ".",
                     Optional.empty()));
-            return JobCoordinator.Result.completedWithIssues(outcome, "Save result was stale.", List.of(),
+            return JobCoordinator.Result.completedWithIssues(outcome, actionLabel + " result was stale.", List.of(),
                     staleDiagnostics);
         }
-        if (outcome instanceof CancelledOutcome)
-            return JobCoordinator.Result.cancelled(outcome, "Save Project cancelled.", List.of(), diagnostics);
-        if (outcome instanceof FailedOutcome || outcome instanceof RejectedOutcome)
-            return JobCoordinator.Result.failed(outcome,
-                    "Save Project failed with " + diagnosticSummary(diagnostics.size()) + ".", diagnostics);
-        if (diagnostics.isEmpty())
-            return JobCoordinator.Result.completed(outcome, "Project saved.", List.of("Project file replaced"),
-                    diagnostics);
-        return JobCoordinator.Result.completedWithIssues(outcome,
-                "Project saved with " + diagnosticSummary(diagnostics.size()) + ".",
-                List.of("Project file replaced"), diagnostics);
+        return switch (outcome) {
+            case CancelledOutcome _ ->
+                    JobCoordinator.Result.cancelled(outcome, actionLabel + " Project cancelled.", List.of(),
+                            diagnostics);
+            case FailedOutcome _, RejectedOutcome _ ->
+                    JobCoordinator.Result.failed(outcome,
+                            actionLabel + " Project failed with " + diagnosticSummary(diagnostics.size()) + ".",
+                            diagnostics);
+            case ChangedOutcome _, UnchangedOutcome _ -> diagnostics.isEmpty()
+                    ? JobCoordinator.Result.completed(outcome, "Project " + completedVerb + ".",
+                            List.of(committedEffect), diagnostics)
+                    : JobCoordinator.Result.completedWithIssues(outcome,
+                            "Project " + completedVerb + " with " + diagnosticSummary(diagnostics.size()) + ".",
+                            List.of(committedEffect), diagnostics);
+        };
     }
 
     /**
@@ -198,36 +203,42 @@ public final class WorkbenchProjectFlow {
         boolean issueSource = false;
         for (int index = 0; index < outcome.getSourceOutcomes().size(); index++) {
             ProjectOutcome sourceOutcome = outcome.getSourceOutcomes().get(index);
-            if (sourceOutcome instanceof ChangedOutcome) {
-                Path fileName = sources.get(index).getFileName();
-                effects.add("Imported " + (fileName == null ? sources.get(index) : fileName));
-                usableSource = true;
-            } else if (sourceOutcome instanceof com.asdasfa.jbs2bg.project.UnchangedOutcome) {
-                usableSource = true;
-            } else if (sourceOutcome instanceof FailedOutcome) {
-                failedSource = true;
-                issueSource = true;
-            } else if (sourceOutcome instanceof RejectedOutcome) {
-                issueSource = true;
+            switch (sourceOutcome) {
+                case ChangedOutcome _ -> {
+                    Path fileName = sources.get(index).getFileName();
+                    effects.add("Imported " + (fileName == null ? sources.get(index) : fileName));
+                    usableSource = true;
+                }
+                case UnchangedOutcome _ -> usableSource = true;
+                case FailedOutcome _ -> {
+                    failedSource = true;
+                    issueSource = true;
+                }
+                case RejectedOutcome _ -> issueSource = true;
+                case CancelledOutcome _ -> {
+                    // Aggregate cancellation below reports batch cancellation while retaining earlier committed effects.
+                }
             }
         }
-        if (outcome.getProjectOutcome() instanceof CancelledOutcome) {
-            return JobCoordinator.Result.cancelled(outcome,
+        return switch (outcome.getProjectOutcome()) {
+            case CancelledOutcome _ -> JobCoordinator.Result.cancelled(outcome,
                     "BodySlide import cancelled after committing " + effects.size()
                             + (effects.size() == 1 ? " source." : " sources."),
                     effects, diagnostics);
-        }
-        if (failedSource && !usableSource)
-            return JobCoordinator.Result.failed(outcome,
-                    "BodySlide import failed with " + diagnosticSummary(diagnostics.size()) + ".", diagnostics);
-        if (issueSource || !diagnostics.isEmpty())
-            return JobCoordinator.Result.completedWithIssues(outcome,
-                    "BodySlide import completed with " + diagnosticSummary(diagnostics.size()) + ".",
-                    effects, diagnostics);
-        return JobCoordinator.Result.completed(outcome,
-                "BodySlide import completed from " + sources.size()
-                        + (sources.size() == 1 ? " source." : " sources."),
-                effects, diagnostics);
+            case ChangedOutcome _, UnchangedOutcome _, RejectedOutcome _, FailedOutcome _ -> {
+                if (failedSource && !usableSource)
+                    yield JobCoordinator.Result.failed(outcome,
+                            "BodySlide import failed with " + diagnosticSummary(diagnostics.size()) + ".", diagnostics);
+                if (issueSource || !diagnostics.isEmpty())
+                    yield JobCoordinator.Result.completedWithIssues(outcome,
+                            "BodySlide import completed with " + diagnosticSummary(diagnostics.size()) + ".",
+                            effects, diagnostics);
+                yield JobCoordinator.Result.completed(outcome,
+                        "BodySlide import completed from " + sources.size()
+                                + (sources.size() == 1 ? " source." : " sources."),
+                        effects, diagnostics);
+            }
+        };
     }
 
     /**
@@ -740,18 +751,21 @@ public final class WorkbenchProjectFlow {
         return new JobCoordinator.Submission<>(operation, context -> {
             SliderPresetImportOutcome outcome = projectSession.importSliderPresets(capturedSources,
                     new JobOperationContext(context));
-            if (!(outcome.getProjectOutcome() instanceof CancelledOutcome)) {
-                if (context.beginCommit("Finalizing BodySlide import")) {
-                    context.report(new JobCoordinator.Progress("Imported BodySlide sources",
-                            Optional.of((long) capturedSources.size()), Optional.of((long) capturedSources.size()),
-                            false));
-                } else {
+            SliderPresetImportOutcome finalized = switch (outcome.getProjectOutcome()) {
+                case CancelledOutcome _ -> outcome;
+                case ChangedOutcome _, UnchangedOutcome _, RejectedOutcome _, FailedOutcome _ -> {
+                    if (context.beginCommit("Finalizing BodySlide import")) {
+                        context.report(new JobCoordinator.Progress("Imported BodySlide sources",
+                                Optional.of((long) capturedSources.size()), Optional.of((long) capturedSources.size()),
+                                false));
+                        yield outcome;
+                    }
                     // Cancellation won the final boundary after per-source commits; retain those effects explicitly.
-                    outcome = new SliderPresetImportOutcome(new CancelledOutcome(outcome.getSnapshot(),
+                    yield new SliderPresetImportOutcome(new CancelledOutcome(outcome.getSnapshot(),
                             outcome.getDiagnostics()), outcome.getSourceOutcomes());
                 }
-            }
-            return importResult(outcome, capturedSources);
+            };
+            return importResult(finalized, capturedSources);
         }, (attempt, result) -> result.value().ifPresent(value -> publish(value.getProjectOutcome())),
                 Optional.of(() -> importSubmission(capturedSources)));
     }

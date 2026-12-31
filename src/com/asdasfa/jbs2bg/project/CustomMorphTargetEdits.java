@@ -101,205 +101,82 @@ public final class CustomMorphTargetEdits {
     /**
      * Identifies the closed family of Custom Morph Target requests handled by the module.
      */
-    interface CustomMorphTargetEdit extends ProjectEdit {
+    sealed interface CustomMorphTargetEdit extends ProjectEdit
+            permits Create, AddSliderPreset, AddSliderPresets, RemoveSliderPreset, ClearSliderPresets, Delete,
+            DeleteAll {
     }
 
     /**
      * Immutable creation request interpreted only by the ProjectSession module.
+     *
+     * @param name              raw caller-supplied Custom Morph Target name; validation remains inside ProjectSession
+     * @param sliderPresetNames immutable initial Slider Preset names, or null for session validation
      */
-    static final class Create implements CustomMorphTargetEdit {
-        private final String name;
-        private final List<String> sliderPresetNames;
-
-        /**
-         * Captures the raw requested name so validation remains inside ProjectSession.
-         *
-         * @param name              caller-supplied Custom Morph Target name
-         * @param sliderPresetNames caller-selected initial relationships, or null for validation
-         */
-        Create(String name, List<String> sliderPresetNames) {
-            this.name = name;
-            this.sliderPresetNames = sliderPresetNames == null ? null
+    record Create(String name, List<String> sliderPresetNames) implements CustomMorphTargetEdit {
+        /** Defensively copies caller-selected initial relationships before apply time. */
+        Create {
+            sliderPresetNames = sliderPresetNames == null ? null
                     : ImmutableValues.copyOf(sliderPresetNames, "sliderPresetNames");
-        }
-
-        /**
-         * @return the raw requested Custom Morph Target name
-         */
-        String getName() {
-            return name;
-        }
-
-        /**
-         * @return immutable initial Slider Preset names, or null when omitted
-         */
-        List<String> getSliderPresetNames() {
-            return sliderPresetNames;
         }
     }
 
     /**
      * Immutable assignment-add request interpreted only by the ProjectSession module.
+     *
+     * @param targetName       existing Custom Morph Target name
+     * @param sliderPresetName existing Slider Preset name
      */
-    static final class AddSliderPreset implements CustomMorphTargetEdit {
-        private final String targetName;
-        private final String sliderPresetName;
-
-        /**
-         * Captures both case-insensitive relationship endpoints for session validation.
-         *
-         * @param targetName       existing Custom Morph Target name
-         * @param sliderPresetName existing Slider Preset name
-         */
-        AddSliderPreset(String targetName, String sliderPresetName) {
-            this.targetName = targetName;
-            this.sliderPresetName = sliderPresetName;
-        }
-
-        /**
-         * @return the requested Custom Morph Target name
-         */
-        String getTargetName() {
-            return targetName;
-        }
-
-        /**
-         * @return the requested Slider Preset name
-         */
-        String getSliderPresetName() {
-            return sliderPresetName;
-        }
+    record AddSliderPreset(String targetName, String sliderPresetName) implements CustomMorphTargetEdit {
     }
 
     /**
      * Immutable assignment-batch request interpreted only by ProjectSession.
+     *
+     * @param targetName        existing Custom Morph Target name
+     * @param sliderPresetNames immutable selected Slider Preset names, or null for session validation
      */
-    static final class AddSliderPresets implements CustomMorphTargetEdit {
-        private final String targetName;
-        private final List<String> sliderPresetNames;
-
-        /**
-         * Defensively captures the target and caller-selected relationship set.
-         *
-         * @param targetName        existing Custom Morph Target name
-         * @param sliderPresetNames selected Slider Preset names, or null for validation
-         */
-        AddSliderPresets(String targetName, List<String> sliderPresetNames) {
-            this.targetName = targetName;
-            this.sliderPresetNames = sliderPresetNames == null ? null
+    record AddSliderPresets(String targetName, List<String> sliderPresetNames) implements CustomMorphTargetEdit {
+        /** Defensively copies the caller-selected relationship set before apply time. */
+        AddSliderPresets {
+            sliderPresetNames = sliderPresetNames == null ? null
                     : ImmutableValues.copyOf(sliderPresetNames, "sliderPresetNames");
-        }
-
-        /**
-         * @return the requested Custom Morph Target name
-         */
-        String getTargetName() {
-            return targetName;
-        }
-
-        /**
-         * @return immutable selected Slider Preset names, or null when omitted
-         */
-        List<String> getSliderPresetNames() {
-            return sliderPresetNames;
         }
     }
 
     /**
      * Immutable assignment-remove request interpreted only by the ProjectSession module.
+     *
+     * @param targetName       existing Custom Morph Target name
+     * @param sliderPresetName assigned Slider Preset name
      */
-    static final class RemoveSliderPreset implements CustomMorphTargetEdit {
-        private final String targetName;
-        private final String sliderPresetName;
-
-        /**
-         * Captures both case-insensitive relationship endpoints for session validation.
-         *
-         * @param targetName       existing Custom Morph Target name
-         * @param sliderPresetName assigned Slider Preset name
-         */
-        RemoveSliderPreset(String targetName, String sliderPresetName) {
-            this.targetName = targetName;
-            this.sliderPresetName = sliderPresetName;
-        }
-
-        /**
-         * @return the requested Custom Morph Target name
-         */
-        String getTargetName() {
-            return targetName;
-        }
-
-        /**
-         * @return the requested Slider Preset assignment name
-         */
-        String getSliderPresetName() {
-            return sliderPresetName;
-        }
+    record RemoveSliderPreset(String targetName, String sliderPresetName) implements CustomMorphTargetEdit {
     }
 
     /**
      * Immutable assignment-clear request interpreted only by the ProjectSession module.
+     *
+     * @param targetName existing Custom Morph Target name
      */
-    static final class ClearSliderPresets implements CustomMorphTargetEdit {
-        private final String targetName;
-
-        /**
-         * Captures the case-insensitive Custom Morph Target identity.
-         *
-         * @param targetName existing Custom Morph Target name
-         */
-        ClearSliderPresets(String targetName) {
-            this.targetName = targetName;
-        }
-
-        /**
-         * @return the requested Custom Morph Target name
-         */
-        String getTargetName() {
-            return targetName;
-        }
+    record ClearSliderPresets(String targetName) implements CustomMorphTargetEdit {
     }
 
     /**
      * Immutable deletion request interpreted only by the ProjectSession module.
+     *
+     * @param name existing Custom Morph Target name
      */
-    static final class Delete implements CustomMorphTargetEdit {
-        private final String name;
-
-        /**
-         * Captures the requested case-insensitive Custom Morph Target identity.
-         *
-         * @param name existing Custom Morph Target name
-         */
-        Delete(String name) {
-            this.name = name;
-        }
-
-        /**
-         * @return the requested Custom Morph Target name
-         */
-        String getName() {
-            return name;
-        }
+    record Delete(String name) implements CustomMorphTargetEdit {
     }
 
-    /** Immutable filtered bulk deletion interpreted only by the ProjectSession module. */
-    static final class DeleteAll implements CustomMorphTargetEdit {
-        private final List<String> names;
-
-        /**
-         * Defensively copies the caller-owned visible identity selection before apply time.
-         *
-         * @param names selected names, or null for session validation
-         */
-        DeleteAll(List<String> names) {
-            this.names = names == null ? null : ImmutableValues.copyOf(names, "names");
-        }
-
-        /** @return immutable selected names, or null when omitted */
-        List<String> getNames() {
-            return names;
+    /**
+     * Immutable filtered bulk deletion interpreted only by the ProjectSession module.
+     *
+     * @param names immutable selected names, or null for session validation
+     */
+    record DeleteAll(List<String> names) implements CustomMorphTargetEdit {
+        /** Defensively copies the caller-owned visible identity selection before apply time. */
+        DeleteAll {
+            names = names == null ? null : ImmutableValues.copyOf(names, "names");
         }
     }
 }

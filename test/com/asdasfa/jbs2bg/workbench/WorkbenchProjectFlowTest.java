@@ -32,7 +32,6 @@ import com.asdasfa.jbs2bg.project.ProjectDiagnosticCodes;
 import com.asdasfa.jbs2bg.project.ProjectLifecycleStatus;
 import com.asdasfa.jbs2bg.project.ProjectOutcome;
 import com.asdasfa.jbs2bg.project.ProjectSession;
-import com.asdasfa.jbs2bg.project.ProjectSessions;
 import com.asdasfa.jbs2bg.project.SliderPresetEdits;
 import com.asdasfa.jbs2bg.testing.ManualExecutor;
 import com.asdasfa.jbs2bg.workbench.jobs.JobCoordinator;
@@ -62,7 +61,7 @@ class WorkbenchProjectFlowTest {
     void saveAsAdoptsNormalizedIdentityAndLeavesProjectClean() {
         Settings settings = SettingsTestSupport.initializedStore(temporaryDirectory);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
 
         WorkbenchProjectFlow.Update requested = flow.request(WorkbenchProjectFlow.Intent.SAVE_AS);
         WorkbenchProjectFlow.Effect chooser = requested.effect().orElseThrow();
@@ -90,7 +89,7 @@ class WorkbenchProjectFlowTest {
         List<JobCoordinator.Frame> observedJobs = new ArrayList<>();
         jobs.observe(observedJobs::add);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         flow.apply(SliderPresetEdits.create("Queued Save As"));
         WorkbenchProjectFlow.Frame before = flow.frame();
         Path target = temporaryDirectory.resolve("async-save-as.jbs2bg").toAbsolutePath().normalize();
@@ -140,7 +139,7 @@ class WorkbenchProjectFlowTest {
         List<JobCoordinator.Frame> importFrames = new ArrayList<>();
         jobs.observe(importFrames::add);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         WorkbenchProjectFlow.Frame before = flow.frame();
 
         WorkbenchProjectFlow.Effect chooser = flow.request(WorkbenchProjectFlow.Intent.IMPORT_BODYSLIDE)
@@ -185,7 +184,7 @@ class WorkbenchProjectFlowTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
 
         WorkbenchProjectFlow.Effect chooser = flow.request(WorkbenchProjectFlow.Intent.IMPORT_BODYSLIDE)
                 .effect().orElseThrow();
@@ -210,7 +209,7 @@ class WorkbenchProjectFlowTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         WorkbenchProjectFlow.Frame before = flow.frame();
         Path missing = temporaryDirectory.resolve("missing-only.xml").toAbsolutePath().normalize();
 
@@ -244,7 +243,7 @@ class WorkbenchProjectFlowTest {
             }
         }));
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         WorkbenchProjectFlow.Effect chooser = flow.request(WorkbenchProjectFlow.Intent.IMPORT_BODYSLIDE)
                 .effect().orElseThrow();
         flow.respond(chooser.token(), WorkbenchProjectFlow.Response.selectedSources(List.of(first, second)));
@@ -269,7 +268,7 @@ class WorkbenchProjectFlowTest {
         Files.copy(Path.of("test-resources", "json-oracles", "project", "recovery-ordered-diagnostics.jbs2bg"),
                 source);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
 
         WorkbenchProjectFlow.Update requested = flow.request(WorkbenchProjectFlow.Intent.OPEN);
         WorkbenchProjectFlow.Effect chooser = requested.effect().orElseThrow();
@@ -298,7 +297,7 @@ class WorkbenchProjectFlowTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         WorkbenchProjectFlow.Frame before = flow.frame();
 
         WorkbenchProjectFlow.Effect chooser = flow.request(WorkbenchProjectFlow.Intent.OPEN)
@@ -334,7 +333,7 @@ class WorkbenchProjectFlowTest {
         Files.copy(Path.of("test-resources", "projects", "legacy-project-semantics.jbs2bg"), source);
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session, jobs);
         WorkbenchProjectFlow.Effect chooser = flow.request(WorkbenchProjectFlow.Intent.OPEN)
                 .effect().orElseThrow();
@@ -374,7 +373,7 @@ class WorkbenchProjectFlowTest {
                 throw new AssertionError("Could not change the source after the worker read it", exception);
             }
         });
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session, jobs);
         WorkbenchProjectFlow.Frame before = flow.frame();
         WorkbenchProjectFlow.Effect chooser = flow.request(WorkbenchProjectFlow.Intent.OPEN)
@@ -403,7 +402,7 @@ class WorkbenchProjectFlowTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         WorkbenchProjectFlow.Effect chooser = flow.request(WorkbenchProjectFlow.Intent.OPEN)
                 .effect().orElseThrow();
 
@@ -433,7 +432,7 @@ class WorkbenchProjectFlowTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         flow.request(WorkbenchProjectFlow.Intent.NEW);
         WorkbenchProjectFlow.Effect chooser = flow.request(WorkbenchProjectFlow.Intent.OPEN)
                 .effect().orElseThrow();
@@ -462,7 +461,7 @@ class WorkbenchProjectFlowTest {
     void refreshSettingsPublishesTheSessionOutcome() throws Exception {
         Settings settings = SettingsTestSupport.initializedStore(temporaryDirectory);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         flow.request(WorkbenchProjectFlow.Intent.NEW);
         flow.apply(SliderPresetEdits.create("Alpha"));
         WorkbenchProjectFlow.Frame before = flow.frame();
@@ -487,7 +486,7 @@ class WorkbenchProjectFlowTest {
     void refreshSettingsRejectsWhileAPlatformEffectIsPending() throws Exception {
         Settings settings = SettingsTestSupport.initializedStore(temporaryDirectory);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         flow.request(WorkbenchProjectFlow.Intent.SAVE_AS);
 
         assertThrows(IllegalStateException.class, flow::refreshSettings);
@@ -503,7 +502,7 @@ class WorkbenchProjectFlowTest {
         Files.copy(Path.of("test-resources", "json-oracles", "project", "recovery-ordered-diagnostics.jbs2bg"),
                 source);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         WorkbenchProjectFlow.Effect openChooser = flow.request(WorkbenchProjectFlow.Intent.OPEN)
                 .effect().orElseThrow();
         WorkbenchProjectFlow.Frame dirty = flow.respond(openChooser.token(),
@@ -541,7 +540,7 @@ class WorkbenchProjectFlowTest {
         Files.copy(Path.of("test-resources", "json-oracles", "project", "recovery-ordered-diagnostics.jbs2bg"),
                 source);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         WorkbenchProjectFlow.Effect openChooser = flow.request(WorkbenchProjectFlow.Intent.OPEN)
                 .effect().orElseThrow();
         assertTrue(flow.respond(openChooser.token(), WorkbenchProjectFlow.Response.selected(source))
@@ -567,7 +566,7 @@ class WorkbenchProjectFlowTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         Path target = temporaryDirectory.resolve("async-save.jbs2bg").toAbsolutePath().normalize();
         WorkbenchProjectFlow.Effect chooser = flow.request(WorkbenchProjectFlow.Intent.SAVE_AS)
                 .effect().orElseThrow();
@@ -601,7 +600,7 @@ class WorkbenchProjectFlowTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         Path failedParent = Files.createDirectory(temporaryDirectory.resolve("failed-identity"));
         Path failedIdentity = failedParent.resolve("project.jbs2bg").toAbsolutePath().normalize();
         WorkbenchProjectFlow.Effect firstChooser = flow.request(WorkbenchProjectFlow.Intent.SAVE_AS)
@@ -644,7 +643,7 @@ class WorkbenchProjectFlowTest {
         Files.copy(Path.of("test-resources", "json-oracles", "project", "recovery-ordered-diagnostics.jbs2bg"),
                 source);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         WorkbenchProjectFlow.Effect openChooser = flow.request(WorkbenchProjectFlow.Intent.OPEN)
                 .effect().orElseThrow();
         WorkbenchProjectFlow.Frame dirty = flow.respond(openChooser.token(),
@@ -684,7 +683,7 @@ class WorkbenchProjectFlowTest {
         Files.copy(Path.of("test-resources", "json-oracles", "project", "recovery-ordered-diagnostics.jbs2bg"),
                 source);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         WorkbenchProjectFlow.Effect openChooser = flow.request(WorkbenchProjectFlow.Intent.OPEN)
                 .effect().orElseThrow();
         assertTrue(flow.respond(openChooser.token(), WorkbenchProjectFlow.Response.selected(source))
@@ -713,7 +712,7 @@ class WorkbenchProjectFlowTest {
         Files.copy(Path.of("test-resources", "json-oracles", "project", "recovery-ordered-diagnostics.jbs2bg"),
                 source);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         WorkbenchProjectFlow.Effect openChooser = flow.request(WorkbenchProjectFlow.Intent.OPEN)
                 .effect().orElseThrow();
         WorkbenchProjectFlow.Frame dirty = flow.respond(openChooser.token(),
@@ -747,7 +746,7 @@ class WorkbenchProjectFlowTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot), jobs);
+                ProjectSession.create(settings::snapshot), jobs);
         WorkbenchProjectFlow.Effect openChooser = flow.request(WorkbenchProjectFlow.Intent.OPEN)
                 .effect().orElseThrow();
         flow.respond(openChooser.token(), WorkbenchProjectFlow.Response.selected(source));
@@ -786,7 +785,7 @@ class WorkbenchProjectFlowTest {
     void staleEffectResponseIsRejectedWithoutConsumingTheCurrentEffect() {
         Settings settings = SettingsTestSupport.initializedStore(temporaryDirectory);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         WorkbenchProjectFlow.Effect stale = flow.request(WorkbenchProjectFlow.Intent.OPEN).effect().orElseThrow();
         assertTrue(flow.respond(stale.token(), WorkbenchProjectFlow.Response.cancelled()).accepted());
         WorkbenchProjectFlow.Effect current = flow.request(WorkbenchProjectFlow.Intent.SAVE_AS)
@@ -818,7 +817,7 @@ class WorkbenchProjectFlowTest {
         Path replacement = temporaryDirectory.resolve("replacement.jbs2bg");
         Files.copy(Path.of("test-resources", "projects", "legacy-project-semantics.jbs2bg"), replacement);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         WorkbenchProjectFlow.Effect firstChooser = flow.request(WorkbenchProjectFlow.Intent.OPEN)
                 .effect().orElseThrow();
         WorkbenchProjectFlow.Frame dirty = flow.respond(firstChooser.token(),
@@ -849,7 +848,7 @@ class WorkbenchProjectFlowTest {
     void dirtyUntitledCloseChoosesAPathBeforeClosing() {
         Settings settings = SettingsTestSupport.initializedStore(temporaryDirectory);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
         flow.apply(SliderPresetEdits.create("Unsaved"));
         assertTrue(flow.frame().snapshot().isDirty());
         assertTrue(flow.frame().snapshot().getFileIdentity().isEmpty());
@@ -881,7 +880,7 @@ class WorkbenchProjectFlowTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         flow.apply(SliderPresetEdits.create("Unsaved worker close"));
         WorkbenchProjectFlow.Frame dirty = flow.frame();
         Path target = temporaryDirectory.resolve("worker-close-save-as.jbs2bg").toAbsolutePath().normalize();
@@ -917,7 +916,7 @@ class WorkbenchProjectFlowTest {
     void replacementGenerationAdvancesOnlyOnNewAndSuccessfulOpen() throws Exception {
         Settings settings = SettingsTestSupport.initializedStore(temporaryDirectory);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(settings::snapshot));
+                ProjectSession.create(settings::snapshot));
 
         assertEquals(1L, flow.frame().sequence());
         assertEquals(1L, flow.frame().replacementGeneration());
@@ -1005,7 +1004,7 @@ class WorkbenchProjectFlowTest {
         Settings settings = SettingsTestSupport.initializedStore(temporaryDirectory);
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session, jobs);
         long initialGeneration = flow.frame().replacementGeneration();
 
@@ -1055,7 +1054,7 @@ class WorkbenchProjectFlowTest {
     @Test
     void frameRejectsInvalidSequenceAndReplacementGeneration() {
         Settings settings = SettingsTestSupport.initializedStore(temporaryDirectory);
-        var snapshot = ProjectSessions.create(settings::snapshot).getSnapshot();
+        var snapshot = ProjectSession.create(settings::snapshot).getSnapshot();
 
         assertThrows(IllegalArgumentException.class,
                 () -> new WorkbenchProjectFlow.Frame(0, 1, snapshot, List.of(), "Title", false));

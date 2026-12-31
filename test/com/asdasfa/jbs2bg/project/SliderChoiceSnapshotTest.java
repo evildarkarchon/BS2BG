@@ -80,4 +80,59 @@ class SliderChoiceSnapshotTest {
         assertEquals(0, explicit.getEffectiveSmallValue());
         assertEquals(100, explicit.getEffectiveBigValue());
     }
+
+    /**
+     * Ensures an unchanged synthesized default reports that canonical persistence omits it.
+     */
+    @Test
+    void unchangedSynthesizedDefaultIsOmittedFromProjectFile() {
+        SliderChoiceSnapshot synthesized = new SliderChoiceSnapshot("Breasts", true, null, null, 0, 100,
+                100, 100, true);
+
+        assertTrue(synthesized.isOmittedFromProjectFile());
+    }
+
+    /**
+     * Ensures an explicit choice with null stored values is still persisted rather than omitted.
+     */
+    @Test
+    void explicitChoiceWithNullStoredValuesIsNotOmittedFromProjectFile() {
+        SliderChoiceSnapshot explicit = new SliderChoiceSnapshot("Waist", true, null, null, 0, 100,
+                100, 100, false);
+
+        assertFalse(explicit.isOmittedFromProjectFile());
+    }
+
+    /**
+     * Ensures disabling a synthesized default marks it as persisted in the Project file.
+     */
+    @Test
+    void disabledSynthesizedDefaultIsNotOmittedFromProjectFile() {
+        SliderChoiceSnapshot disabled = new SliderChoiceSnapshot("Breasts", false, null, null, 0, 100,
+                100, 100, true);
+
+        assertFalse(disabled.isOmittedFromProjectFile());
+    }
+
+    /**
+     * Ensures modifying the lower randomization percentage marks a synthesized default as persisted.
+     */
+    @Test
+    void synthesizedDefaultWithModifiedPercentageMinimumIsNotOmittedFromProjectFile() {
+        SliderChoiceSnapshot modifiedMin = new SliderChoiceSnapshot("Breasts", true, null, null, 0, 100,
+                99, 100, true);
+
+        assertFalse(modifiedMin.isOmittedFromProjectFile());
+    }
+
+    /**
+     * Ensures modifying the upper randomization percentage marks a synthesized default as persisted.
+     */
+    @Test
+    void synthesizedDefaultWithModifiedPercentageMaximumIsNotOmittedFromProjectFile() {
+        SliderChoiceSnapshot modifiedMax = new SliderChoiceSnapshot("Breasts", true, null, null, 0, 100,
+                100, 99, true);
+
+        assertFalse(modifiedMax.isOmittedFromProjectFile());
+    }
 }

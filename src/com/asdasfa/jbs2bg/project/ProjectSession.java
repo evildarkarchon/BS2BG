@@ -2,12 +2,30 @@ package com.asdasfa.jbs2bg.project;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.function.Supplier;
+
+import com.asdasfa.jbs2bg.data.Settings;
 
 /**
  * External seam for synchronous access to the active Project and its lifecycle.
  * Implementations are thread-safe and expose state only as immutable snapshots.
  */
 public interface ProjectSession {
+
+    /**
+     * Creates a thread-safe session. Callers establish its first active Project with
+     * {@link ProjectSession#newProject()} or {@link ProjectSession#open(java.nio.file.Path)}.
+     *
+     * <p>The session receives only a read-only view of the current Settings pair, never the Settings store, so it
+     * cannot persist or reload Settings. Production passes {@code store::snapshot}.
+     *
+     * @param currentSettings read-only view of the current Settings pair; each session operation reads it once
+     * @return a new ProjectSession
+     * @throws NullPointerException when the view is null
+     */
+    static ProjectSession create(Supplier<Settings.Snapshot> currentSettings) {
+        return new DefaultProjectSession(currentSettings);
+    }
 
     /**
      * Returns the latest completely published Project snapshot.
@@ -115,10 +133,13 @@ public interface ProjectSession {
     ProjectOutcome refreshSettings();
 
     /**
-     * Applies one explicit Project edit atomically. Unknown edit request types are
-     * rejected with a structured diagnostic and the unchanged latest snapshot.
+     * Applies one explicit Project edit atomically. {@link ProjectEdit} is a closed
+     * sealed hierarchy covering Slider Preset, Custom Morph Target, and NPC Morph
+     * Assignment requests constructed through the public {@code *Edits} factories;
+     * lifecycle and domain validation rules return structured outcomes carrying the
+     * unchanged latest snapshot on rejection.
      *
-     * @param edit immutable edit request data
+     * @param edit immutable edit request from the sealed {@link ProjectEdit} hierarchy
      * @return a typed outcome carrying the latest coherent snapshot
      * @throws NullPointerException when edit is null
      */

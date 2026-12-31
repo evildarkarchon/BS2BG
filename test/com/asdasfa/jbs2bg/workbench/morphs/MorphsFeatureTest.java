@@ -19,7 +19,7 @@ import com.asdasfa.jbs2bg.project.NpcMorphAssignmentEdits;
 import com.asdasfa.jbs2bg.project.NpcMorphAssignmentIdentity;
 import com.asdasfa.jbs2bg.project.NpcMorphAssignmentSnapshot;
 import com.asdasfa.jbs2bg.project.ProjectDiagnosticCodes;
-import com.asdasfa.jbs2bg.project.ProjectSessions;
+import com.asdasfa.jbs2bg.project.ProjectSession;
 import com.asdasfa.jbs2bg.project.SliderPresetEdits;
 import com.asdasfa.jbs2bg.project.SliderPresetSnapshot;
 import com.asdasfa.jbs2bg.workbench.WorkbenchProjectFlow;
@@ -39,7 +39,7 @@ class MorphsFeatureTest {
     /** Fill Empty freezes visible empty identities and draws once per eligible NPC from only the chosen presets. */
     @Test
     void fillEmptyUsesCapturedVisibleEmptyNpcsAndIndependentChosenPresetDraws() {
-        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSessions.create(emptySettings()));
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSession.create(emptySettings()));
         for (String name : List.of("Alpha", "Beta", "Gamma"))
             flow.apply(SliderPresetEdits.create(name));
         NpcMorphAssignmentIdentity first = new NpcMorphAssignmentIdentity("Visible.esp", "First");
@@ -91,7 +91,7 @@ class MorphsFeatureTest {
      */
     @Test
     void applyFillEmptyIntentFillsTheCapturedOfferAndIsAMutation() {
-        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSessions.create(emptySettings()));
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSession.create(emptySettings()));
         flow.apply(SliderPresetEdits.create("Alpha"));
         flow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",
                 "NordRace", "000A2C94"));
@@ -119,7 +119,7 @@ class MorphsFeatureTest {
     @Test
     void declaresProjectEditsAsMutationsAndBrowsingAsLocal() {
         MorphsFeature feature = new MorphsFeature(
-                new WorkbenchProjectFlow("BS2BG Preview", ProjectSessions.create(emptySettings())),
+                new WorkbenchProjectFlow("BS2BG Preview", ProjectSession.create(emptySettings())),
                 Clock.fixed(Instant.parse("2026-09-02T12:00:00Z"), ZoneOffset.UTC));
         NpcMorphAssignmentIdentity lydia = new NpcMorphAssignmentIdentity("Skyrim.esm", "HousecarlWhiterun");
 
@@ -156,7 +156,7 @@ class MorphsFeatureTest {
     /** Cancel and an empty visible scope never mutate the Project. */
     @Test
     void fillEmptyCancellationAndEmptyScopeLeaveProjectUntouched() {
-        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSessions.create(emptySettings()));
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSession.create(emptySettings()));
         flow.apply(SliderPresetEdits.create("Alpha"));
         flow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",
                 "NordRace", "000A2C94"));
@@ -177,7 +177,7 @@ class MorphsFeatureTest {
     /** A missing Project preset catalog and a forged flyout choice fail inline without an edit. */
     @Test
     void fillEmptyRejectsNoPresetsAndChoicesOutsideTheCapturedOffer() {
-        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSessions.create(emptySettings()));
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSession.create(emptySettings()));
         flow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",
                 "NordRace", "000A2C94"));
         MorphsFeature feature = new MorphsFeature(flow,
@@ -221,7 +221,7 @@ class MorphsFeatureTest {
     @Test
     void createsNpcAndKeepsMorphSelectionsMutuallyExclusive() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(emptySettings()));
+                ProjectSession.create(emptySettings()));
         projectFlow.apply(CustomMorphTargetEdits.create("Lydia"));
         MorphsFeature feature = new MorphsFeature(projectFlow,
                 Clock.fixed(Instant.parse("2026-09-02T12:00:00Z"), ZoneOffset.UTC));
@@ -255,7 +255,7 @@ class MorphsFeatureTest {
     @Test
     void filtersAndSortsNpcsWithoutRetargetingSelection() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(emptySettings()));
+                ProjectSession.create(emptySettings()));
         projectFlow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",
                 "NordRace", "000A2C94"));
         projectFlow.apply(NpcMorphAssignmentEdits.create("Lydia", "Companion.esp", "SecondLydia",
@@ -291,7 +291,7 @@ class MorphsFeatureTest {
     @Test
     void editsNpcRelationshipsThroughProjectAndDropsStalePresetSelection() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(emptySettings()));
+                ProjectSession.create(emptySettings()));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.create("Beta"));
         projectFlow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",
@@ -326,7 +326,7 @@ class MorphsFeatureTest {
     @Test
     void confirmedNpcClearRemovesOnlyCapturedVisibleIdentities() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(emptySettings()));
+                ProjectSession.create(emptySettings()));
         projectFlow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",
                 "NordRace", "000A2C94"));
         projectFlow.apply(NpcMorphAssignmentEdits.create("Lydia", "Companion.esp", "SecondLydia",
@@ -357,7 +357,7 @@ class MorphsFeatureTest {
     @Test
     void rejectedNpcRelationshipRemovalDoesNotRetargetAnotherNpc() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(emptySettings()));
+                ProjectSession.create(emptySettings()));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",
                 "NordRace", "000A2C94"));
@@ -391,7 +391,7 @@ class MorphsFeatureTest {
     @Test
     void createsBodyGenConditionTargetThroughProjectFlowAndSelectsIt() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(emptySettings()));
+                ProjectSession.create(emptySettings()));
         MorphsFeature feature = new MorphsFeature(projectFlow,
                 Clock.fixed(Instant.parse("2026-09-02T12:00:00Z"), ZoneOffset.UTC));
 
@@ -413,7 +413,7 @@ class MorphsFeatureTest {
     @Test
     void creationAutomaticallyAssignsOneEligibleSliderPreset() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(emptySettings()));
+                ProjectSession.create(emptySettings()));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.create("Beta"));
         MorphsFeature feature = new MorphsFeature(projectFlow,
@@ -433,7 +433,7 @@ class MorphsFeatureTest {
     @Test
     void editsSliderPresetRelationshipsWithoutBypassingProjectIntegrity() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(emptySettings()));
+                ProjectSession.create(emptySettings()));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.create("Beta"));
         projectFlow.apply(CustomMorphTargetEdits.create("All|Female"));
@@ -465,7 +465,7 @@ class MorphsFeatureTest {
     @Test
     void reconcilesSelectionByIdentityAcrossFilteringSortingAndProjectRefresh() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(emptySettings()));
+                ProjectSession.create(emptySettings()));
         projectFlow.apply(CustomMorphTargetEdits.create("Alpha"));
         projectFlow.apply(CustomMorphTargetEdits.create("Beta"));
         projectFlow.apply(CustomMorphTargetEdits.create("Gamma"));
@@ -501,7 +501,7 @@ class MorphsFeatureTest {
     @Test
     void confirmedClearDeletesOnlyTheCapturedVisibleTargets() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(emptySettings()));
+                ProjectSession.create(emptySettings()));
         projectFlow.apply(CustomMorphTargetEdits.create("Alpha"));
         projectFlow.apply(CustomMorphTargetEdits.create("Beta"));
         projectFlow.apply(CustomMorphTargetEdits.create("Gamma"));
@@ -530,7 +530,7 @@ class MorphsFeatureTest {
     @Test
     void managesAllRelationshipsWithoutSilentlyRetargetingAssignedSelection() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(emptySettings()));
+                ProjectSession.create(emptySettings()));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.create("Beta"));
         projectFlow.apply(SliderPresetEdits.create("Gamma"));
@@ -585,7 +585,7 @@ class MorphsFeatureTest {
     @Test
     void typeAheadAndNpcTypeAheadRespectMutuallyExclusiveSelectionAndPreserveDiagnostics() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(emptySettings()));
+                ProjectSession.create(emptySettings()));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(CustomMorphTargetEdits.create("Alpha", List.of("Alpha")));
         projectFlow.apply(CustomMorphTargetEdits.create("Beta", List.of("Alpha")));
@@ -646,7 +646,7 @@ class MorphsFeatureTest {
     @Test
     void createCustomMorphTargetPreservesNpcSortOrder() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(emptySettings()));
+                ProjectSession.create(emptySettings()));
         projectFlow.apply(NpcMorphAssignmentEdits.create("Aela", "Skyrim.esm", "AelaEditor",
                 "NordRace", "0000A123"));
         projectFlow.apply(NpcMorphAssignmentEdits.create("Lydia", "Companion.esp", "LydiaEditor",
@@ -670,7 +670,7 @@ class MorphsFeatureTest {
     @Test
     void publishesValidationFramesUntilDismissed() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(emptySettings()));
+                ProjectSession.create(emptySettings()));
         MorphsFeature feature = new MorphsFeature(projectFlow,
                 Clock.fixed(Instant.parse("2026-09-02T12:00:00Z"), ZoneOffset.UTC));
 
@@ -692,7 +692,7 @@ class MorphsFeatureTest {
     @Test
     void removeConfirmationNeverRetargetsSelection() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(emptySettings()));
+                ProjectSession.create(emptySettings()));
         projectFlow.apply(CustomMorphTargetEdits.create("Alpha"));
         projectFlow.apply(CustomMorphTargetEdits.create("Beta"));
         MorphsFeature feature = new MorphsFeature(projectFlow,
@@ -720,7 +720,7 @@ class MorphsFeatureTest {
      */
     @Test
     void selectedOwnerAndSelectedEditorEnforceInvariantsAndBuildRelationshipEdits() {
-        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSessions.create(emptySettings()));
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSession.create(emptySettings()));
         flow.apply(SliderPresetEdits.create("Alpha"));
         flow.apply(SliderPresetEdits.create("Beta"));
         flow.apply(CustomMorphTargetEdits.create("All|Female"));
@@ -850,7 +850,7 @@ class MorphsFeatureTest {
      */
     @Test
     void frameDerivesSelectionsFromSingleCanonicalSelectedEditor() {
-        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSessions.create(emptySettings()));
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSession.create(emptySettings()));
         flow.apply(SliderPresetEdits.create("Alpha"));
         flow.apply(CustomMorphTargetEdits.create("All|Female", List.of("Alpha")));
         flow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",
@@ -910,7 +910,7 @@ class MorphsFeatureTest {
 
         // Project replacement (resetSelection = true) clears owner and assigned selection together.
         WorkbenchProjectFlow replacementFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(emptySettings()));
+                ProjectSession.create(emptySettings()));
         replacementFlow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",
                 "NordRace", "000A2C94"));
         replacementFlow.apply(SliderPresetEdits.create("Beta"));
@@ -927,7 +927,7 @@ class MorphsFeatureTest {
     @Test
     void managesAllNpcRelationshipsThroughUnifiedSelectedOwnerFlow() {
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(emptySettings()));
+                ProjectSession.create(emptySettings()));
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.create("Beta"));
         projectFlow.apply(SliderPresetEdits.create("Gamma"));
@@ -996,7 +996,7 @@ class MorphsFeatureTest {
      */
     @Test
     void sealedEffectRecordsEnforceTokenNullDefensiveCopyAndNonEmptyInvariants() {
-        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSessions.create(emptySettings()));
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSession.create(emptySettings()));
         flow.apply(SliderPresetEdits.create("Alpha"));
         flow.apply(CustomMorphTargetEdits.create("All|Female"));
         flow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",
@@ -1116,7 +1116,7 @@ class MorphsFeatureTest {
      */
     @Test
     void crossKindTokenRejectionPreservesPendingEffectAndDiagnosticsFollowRequestRules() {
-        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSessions.create(emptySettings()));
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSession.create(emptySettings()));
         flow.apply(SliderPresetEdits.create("Alpha"));
         flow.apply(CustomMorphTargetEdits.create("TargetOne"));
         flow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",
@@ -1191,7 +1191,7 @@ class MorphsFeatureTest {
      */
     @Test
     void projectReplacementInvalidatesPendingEffectsWhileExternalUpdatesPreserveThem() {
-        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSessions.create(emptySettings()));
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSession.create(emptySettings()));
         flow.apply(SliderPresetEdits.create("Alpha"));
         flow.apply(CustomMorphTargetEdits.create("TargetA"));
         flow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",

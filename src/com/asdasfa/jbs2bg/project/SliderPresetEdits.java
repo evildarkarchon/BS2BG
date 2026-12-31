@@ -108,240 +108,80 @@ public final class SliderPresetEdits {
     /**
      * Identifies the closed family of Slider Preset requests handled by the module.
      */
-    interface SliderPresetEdit extends ProjectEdit {
+    sealed interface SliderPresetEdit extends ProjectEdit
+            permits Create, Duplicate, Update, Rename, Delete, DeleteAll, SetUunp, SetSliderChoice {
     }
 
     /**
      * Immutable creation request interpreted only by the ProjectSession module.
+     *
+     * @param name raw caller-supplied Slider Preset name; validation remains inside ProjectSession
      */
-    static final class Create implements SliderPresetEdit {
-        private final String name;
-
-        /**
-         * Captures the raw requested name so validation remains inside ProjectSession.
-         *
-         * @param name caller-supplied Slider Preset name
-         */
-        Create(String name) {
-            this.name = name;
-        }
-
-        /**
-         * @return the raw requested Slider Preset name
-         */
-        String getName() {
-            return name;
-        }
+    record Create(String name) implements SliderPresetEdit {
     }
 
     /**
      * Immutable duplication request interpreted only by the ProjectSession module.
+     *
+     * @param sourceName    existing Slider Preset name
+     * @param duplicateName raw caller-supplied duplicate name
      */
-    static final class Duplicate implements SliderPresetEdit {
-        private final String sourceName;
-        private final String duplicateName;
-
-        /**
-         * Captures source identity and the raw requested duplicate name.
-         *
-         * @param sourceName    existing Slider Preset name
-         * @param duplicateName caller-supplied duplicate name
-         */
-        Duplicate(String sourceName, String duplicateName) {
-            this.sourceName = sourceName;
-            this.duplicateName = duplicateName;
-        }
-
-        /**
-         * @return the requested source Slider Preset name
-         */
-        String getSourceName() {
-            return sourceName;
-        }
-
-        /**
-         * @return the raw requested duplicate name
-         */
-        String getDuplicateName() {
-            return duplicateName;
-        }
+    record Duplicate(String sourceName, String duplicateName) implements SliderPresetEdit {
     }
 
     /**
      * Immutable full-update request interpreted only by the ProjectSession module.
+     *
+     * @param currentName existing Slider Preset name
+     * @param replacement requested replacement, or null for session validation
      */
-    static final class Update implements SliderPresetEdit {
-        private final String currentName;
-        private final SliderPresetSnapshot replacement;
-
-        /**
-         * Captures the logical target name and complete replacement value.
-         *
-         * @param currentName existing Slider Preset name
-         * @param replacement requested replacement, or null for session validation
-         */
-        Update(String currentName, SliderPresetSnapshot replacement) {
-            this.currentName = currentName;
-            this.replacement = replacement;
-        }
-
-        /**
-         * @return the requested current Slider Preset name
-         */
-        String getCurrentName() {
-            return currentName;
-        }
-
-        /**
-         * @return the requested replacement, or null when omitted
-         */
-        SliderPresetSnapshot getReplacement() {
-            return replacement;
-        }
+    record Update(String currentName, SliderPresetSnapshot replacement) implements SliderPresetEdit {
     }
 
     /**
      * Immutable rename request interpreted only by the ProjectSession module.
+     *
+     * @param currentName existing Slider Preset name
+     * @param newName     raw caller-supplied replacement name
      */
-    static final class Rename implements SliderPresetEdit {
-        private final String currentName;
-        private final String newName;
-
-        /**
-         * Captures the logical target and raw requested display name.
-         *
-         * @param currentName existing Slider Preset name
-         * @param newName     caller-supplied replacement name
-         */
-        Rename(String currentName, String newName) {
-            this.currentName = currentName;
-            this.newName = newName;
-        }
-
-        /**
-         * @return the requested current Slider Preset name
-         */
-        String getCurrentName() {
-            return currentName;
-        }
-
-        /**
-         * @return the raw requested display name
-         */
-        String getNewName() {
-            return newName;
-        }
+    record Rename(String currentName, String newName) implements SliderPresetEdit {
     }
 
     /**
      * Immutable deletion request interpreted only by the ProjectSession module.
+     *
+     * @param name existing Slider Preset name
      */
-    static final class Delete implements SliderPresetEdit {
-        private final String name;
-
-        /**
-         * Captures the requested case-insensitive Slider Preset identity.
-         *
-         * @param name existing Slider Preset name
-         */
-        Delete(String name) {
-            this.name = name;
-        }
-
-        /**
-         * @return the requested Slider Preset name
-         */
-        String getName() {
-            return name;
-        }
+    record Delete(String name) implements SliderPresetEdit {
     }
 
     /**
      * Immutable filtered bulk deletion interpreted only by the ProjectSession module.
+     *
+     * @param names immutable selected names, or null for session validation
      */
-    static final class DeleteAll implements SliderPresetEdit {
-        private final List<String> names;
-
-        /**
-         * Defensively copies the caller-owned visible identity selection before apply time.
-         *
-         * @param names selected names, or null for session validation
-         */
-        DeleteAll(List<String> names) {
-            this.names = names == null ? null : ImmutableValues.copyOf(names, "names");
-        }
-
-        /**
-         * @return immutable selected names, or null when omitted
-         */
-        List<String> getNames() {
-            return names;
+    record DeleteAll(List<String> names) implements SliderPresetEdit {
+        /** Defensively copies the caller-owned visible identity selection before apply time. */
+        DeleteAll {
+            names = names == null ? null : ImmutableValues.copyOf(names, "names");
         }
     }
 
     /**
      * Immutable UUNP request interpreted only by the ProjectSession module.
+     *
+     * @param name existing Slider Preset name
+     * @param uunp requested UUNP flag
      */
-    static final class SetUunp implements SliderPresetEdit {
-        private final String name;
-        private final boolean uunp;
-
-        /**
-         * Captures the target identity and requested UUNP flag.
-         *
-         * @param name existing Slider Preset name
-         * @param uunp requested UUNP flag
-         */
-        SetUunp(String name, boolean uunp) {
-            this.name = name;
-            this.uunp = uunp;
-        }
-
-        /**
-         * @return the requested Slider Preset name
-         */
-        String getName() {
-            return name;
-        }
-
-        /**
-         * @return the requested UUNP flag
-         */
-        boolean isUunp() {
-            return uunp;
-        }
+    record SetUunp(String name, boolean uunp) implements SliderPresetEdit {
     }
 
     /**
      * Immutable slider-choice request interpreted only by the ProjectSession module.
+     *
+     * @param presetName existing Slider Preset name
+     * @param choice     requested choice, or null for session validation
      */
-    static final class SetSliderChoice implements SliderPresetEdit {
-        private final String presetName;
-        private final SliderChoiceSnapshot choice;
-
-        /**
-         * Captures the target identity and complete slider-choice value.
-         *
-         * @param presetName existing Slider Preset name
-         * @param choice     requested choice, or null for session validation
-         */
-        SetSliderChoice(String presetName, SliderChoiceSnapshot choice) {
-            this.presetName = presetName;
-            this.choice = choice;
-        }
-
-        /**
-         * @return the requested Slider Preset name
-         */
-        String getPresetName() {
-            return presetName;
-        }
-
-        /**
-         * @return the requested slider choice, or null when omitted
-         */
-        SliderChoiceSnapshot getChoice() {
-            return choice;
-        }
+    record SetSliderChoice(String presetName, SliderChoiceSnapshot choice) implements SliderPresetEdit {
     }
 }

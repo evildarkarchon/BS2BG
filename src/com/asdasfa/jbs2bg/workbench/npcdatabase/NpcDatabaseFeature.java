@@ -19,6 +19,7 @@ import com.asdasfa.jbs2bg.filtering.FilterColumn;
 import com.asdasfa.jbs2bg.filtering.FilteredView;
 import com.asdasfa.jbs2bg.filtering.ProjectIdentities;
 import com.asdasfa.jbs2bg.filtering.SortKey;
+import com.asdasfa.jbs2bg.project.CancelledOutcome;
 import com.asdasfa.jbs2bg.project.ChangedOutcome;
 import com.asdasfa.jbs2bg.project.FailedOutcome;
 import com.asdasfa.jbs2bg.project.NpcMorphAssignmentEdits;
@@ -29,6 +30,7 @@ import com.asdasfa.jbs2bg.project.ProjectDiagnostic;
 import com.asdasfa.jbs2bg.project.ProjectDiagnosticCodes;
 import com.asdasfa.jbs2bg.project.ProjectOutcome;
 import com.asdasfa.jbs2bg.project.RejectedOutcome;
+import com.asdasfa.jbs2bg.project.UnchangedOutcome;
 import com.asdasfa.jbs2bg.workbench.WorkbenchFeature;
 import com.asdasfa.jbs2bg.workbench.WorkbenchProjectFlow;
 
@@ -161,7 +163,7 @@ public final class NpcDatabaseFeature
 
     /** Result category for one requested promotion. */
     public enum PromotionStatus {
-        ADDED, DUPLICATE, REJECTED, FAILED, UNCHANGED
+        ADDED, DUPLICATE, REJECTED, FAILED, UNCHANGED, CANCELLED
     }
 
     /** Complete ordered result of Add or Add All; an empty result means no row was eligible. */
@@ -185,6 +187,11 @@ public final class NpcDatabaseFeature
         public long rejectedCount() {
             return entries.stream().filter(entry -> entry.status() == PromotionStatus.REJECTED
                     || entry.status() == PromotionStatus.FAILED).count();
+        }
+
+        /** @return number of requested rows whose Project operation was cancelled */
+        public long cancelledCount() {
+            return entries.stream().filter(entry -> entry.status() == PromotionStatus.CANCELLED).count();
         }
 
         /** @return the last newly promoted identity, when one can be selected on return to Morphs */
@@ -402,19 +409,17 @@ public final class NpcDatabaseFeature
 
     /** Maps one Project-owned row outcome back to the captured database identity. */
     private static PromotionEntry promotionEntry(NPC row, ProjectOutcome outcome) {
-        PromotionStatus status;
-        if (outcome instanceof ChangedOutcome)
-            status = PromotionStatus.ADDED;
-        else if (outcome instanceof FailedOutcome)
-            status = PromotionStatus.FAILED;
-        else if (outcome instanceof RejectedOutcome && outcome.getDiagnostics().stream()
-                .anyMatch(diagnostic -> ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_DUPLICATE
-                        .equals(diagnostic.getCode())))
-            status = PromotionStatus.DUPLICATE;
-        else if (outcome instanceof RejectedOutcome)
-            status = PromotionStatus.REJECTED;
-        else
-            status = PromotionStatus.UNCHANGED;
+        PromotionStatus status = switch (outcome) {
+            case ChangedOutcome _ -> PromotionStatus.ADDED;
+            case FailedOutcome _ -> PromotionStatus.FAILED;
+            case RejectedOutcome rejected -> rejected.getDiagnostics().stream()
+                    .anyMatch(diagnostic -> ProjectDiagnosticCodes.NPC_MORPH_ASSIGNMENT_DUPLICATE
+                            .equals(diagnostic.getCode()))
+                    ? PromotionStatus.DUPLICATE
+                    : PromotionStatus.REJECTED;
+            case UnchangedOutcome _ -> PromotionStatus.UNCHANGED;
+            case CancelledOutcome _ -> PromotionStatus.CANCELLED;
+        };
         return new PromotionEntry(ProjectIdentities.npcDatabaseEntry(row), row.getName(), status,
                 outcome.getDiagnostics());
     }

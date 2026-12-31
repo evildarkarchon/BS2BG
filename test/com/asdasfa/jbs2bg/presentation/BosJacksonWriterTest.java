@@ -19,7 +19,6 @@ import org.junit.jupiter.api.io.TempDir;
 import com.asdasfa.jbs2bg.data.Settings;
 import com.asdasfa.jbs2bg.data.SettingsTestSupport;
 import com.asdasfa.jbs2bg.project.ProjectSession;
-import com.asdasfa.jbs2bg.project.ProjectSessions;
 import com.asdasfa.jbs2bg.project.SliderChoiceSnapshot;
 import com.asdasfa.jbs2bg.project.SliderPresetEdits;
 
@@ -76,7 +75,7 @@ final class BosJacksonWriterTest {
         Map<String, Float> multipliers = Map.of("Breasts", Float.valueOf(1.25f),
                 "OracleExponent", Float.valueOf(1.0E8f));
         Settings settings = SettingsTestSupport.installStandardOutput(directory, multipliers, List.of("Breasts"));
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
         session.apply(SliderPresetEdits.create("Alpha"));
         session.apply(SliderPresetEdits.setSliderChoice("Alpha", new SliderChoiceSnapshot(
@@ -117,7 +116,7 @@ final class BosJacksonWriterTest {
     void rejectsNonFiniteProductionValuesWithCompleteMappingsAndDiagnostics(@TempDir Path directory) {
         Settings settings = SettingsTestSupport.installStandardOutput(directory, Map.of("Overflow",
                 Float.valueOf(Float.MAX_VALUE)), List.of());
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
         session.apply(SliderPresetEdits.create("Broken"));
         session.apply(SliderPresetEdits.setSliderChoice("Broken", new SliderChoiceSnapshot(
@@ -143,7 +142,7 @@ final class BosJacksonWriterTest {
     void reportsFilenameAndNonFiniteFailuresTogetherBeforePublishing(@TempDir Path directory) {
         Settings settings = SettingsTestSupport.installStandardOutput(directory, Map.of("Overflow",
                 Float.valueOf(Float.MAX_VALUE)), List.of());
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
         session.apply(SliderPresetEdits.create("Broken\uD800"));
         session.apply(SliderPresetEdits.create("Infinite Value"));

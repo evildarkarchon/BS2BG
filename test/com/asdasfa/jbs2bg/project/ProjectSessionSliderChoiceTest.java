@@ -129,7 +129,7 @@ class ProjectSessionSliderChoiceTest {
      */
     @Test
     void fullUpdateRejectsCaseInsensitiveDuplicateSliderChoices() {
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
         ProjectSnapshot before = session.apply(SliderPresetEdits.create("Alpha")).getSnapshot();
         SliderChoiceSnapshot waist = explicit("Waist", 20, 80, 10, 90);
@@ -149,7 +149,7 @@ class ProjectSessionSliderChoiceTest {
      */
     @Test
     void sliderChoiceEditsRejectPercentagesOutsideBoundsOrReversed() {
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
         ProjectSnapshot before = session.apply(SliderPresetEdits.create("Alpha")).getSnapshot();
         List<SliderChoiceSnapshot> invalidChoices = Arrays.asList(
@@ -188,7 +188,7 @@ class ProjectSessionSliderChoiceTest {
      */
     @Test
     void sliderChoiceEditsRejectBlankNames() {
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
         ProjectSnapshot before = session.apply(SliderPresetEdits.create("Alpha")).getSnapshot();
 
@@ -214,7 +214,7 @@ class ProjectSessionSliderChoiceTest {
      */
     @Test
     void creatingSliderPresetSynthesizesStandardDefaultsMatchingReopen() throws Exception {
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
 
         ProjectOutcome created = session.apply(SliderPresetEdits.create("Alpha"));
@@ -229,7 +229,7 @@ class ProjectSessionSliderChoiceTest {
 
         Path savedFile = tempDirectory.resolve("created.jbs2bg");
         assertInstanceOf(ChangedOutcome.class, session.saveAs(savedFile));
-        SliderPresetSnapshot reopened = ProjectSessions.create(settings::snapshot).open(savedFile).getSnapshot()
+        SliderPresetSnapshot reopened = ProjectSession.create(settings::snapshot).open(savedFile).getSnapshot()
                 .getSliderPresets().getFirst();
 
         assertEquals(names(preset), names(reopened));
@@ -248,7 +248,7 @@ class ProjectSessionSliderChoiceTest {
         standard.put("Waist", new DefaultSliderValue(0f, 1f));
         standard.put("waist", new DefaultSliderValue(0.25f, 0.75f));
         SettingsTestSupport.replaceDefaults(settings, standard, Map.of());
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
 
         SliderPresetSnapshot preset = session.apply(SliderPresetEdits.create("Alpha"))
@@ -265,7 +265,7 @@ class ProjectSessionSliderChoiceTest {
      */
     @Test
     void togglingUunpRebuildsSynthesizedDefaultsForRequestedMode() {
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
         session.apply(SliderPresetEdits.create("Alpha"));
         session.apply(SliderPresetEdits.setSliderChoice("Alpha", explicit("Breasts", 30, 90, 10, 90)));
@@ -315,7 +315,7 @@ class ProjectSessionSliderChoiceTest {
      */
     @Test
     void refreshSettingsRebuildsChoicesWithoutDirtyingACleanProject() {
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
         session.apply(SliderPresetEdits.create("Alpha"));
         session.apply(SliderPresetEdits.setSliderChoice("Alpha",
@@ -358,7 +358,7 @@ class ProjectSessionSliderChoiceTest {
      */
     @Test
     void refreshSettingsPreservesDirtyFileBackedState() {
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
         session.apply(SliderPresetEdits.create("Alpha"));
         Path identity = tempDirectory.resolve("settings-refresh-dirty.jbs2bg").toAbsolutePath().normalize();
@@ -414,7 +414,7 @@ class ProjectSessionSliderChoiceTest {
      */
     @Test
     void fullUpdateThatChangesUunpRebuildsSynthesizedDefaults() {
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
         session.apply(SliderPresetEdits.create("Alpha"));
         SliderChoiceSnapshot breasts = explicit("Breasts", 30, 90, 10, 90);
@@ -446,7 +446,7 @@ class ProjectSessionSliderChoiceTest {
      */
     @Test
     void singleChoiceEditRederivesEffectiveValuesFromStoredEndpoints() {
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
         session.apply(SliderPresetEdits.create("Alpha"));
         SliderChoiceSnapshot divergentWaist = new SliderChoiceSnapshot("Waist", true, Integer.valueOf(20),
@@ -484,7 +484,7 @@ class ProjectSessionSliderChoiceTest {
      */
     @Test
     void sameModeFullUpdateRederivesEffectiveValuesFromStoredEndpoints() {
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
         session.apply(SliderPresetEdits.create("Alpha"));
         SliderChoiceSnapshot divergentWaist = new SliderChoiceSnapshot("Waist", true, Integer.valueOf(20),
@@ -507,7 +507,7 @@ class ProjectSessionSliderChoiceTest {
      */
     @Test
     void sliderChoiceEditsPreservePreviewAndCanonicalOmissionAcrossSaveReopen() throws Exception {
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
         session.apply(SliderPresetEdits.create("Alpha"));
         SliderPresetSnapshot created = session.getSnapshot().getSliderPresets().getFirst();
@@ -522,7 +522,7 @@ class ProjectSessionSliderChoiceTest {
         Path savedFile = tempDirectory.resolve("edited-choices.jbs2bg");
         session.saveAs(savedFile);
         String canonical = Files.readString(savedFile);
-        SliderPresetSnapshot reopened = ProjectSessions.create(settings::snapshot).open(savedFile).getSnapshot()
+        SliderPresetSnapshot reopened = ProjectSession.create(settings::snapshot).open(savedFile).getSnapshot()
                 .getSliderPresets().getFirst();
 
         assertFalse(canonical.contains("\"Breasts\""));

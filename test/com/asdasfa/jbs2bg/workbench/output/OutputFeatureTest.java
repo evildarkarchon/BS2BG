@@ -26,7 +26,7 @@ import com.asdasfa.jbs2bg.data.SettingsTestSupport;
 import com.asdasfa.jbs2bg.presentation.OutputArtifact;
 import com.asdasfa.jbs2bg.presentation.OutputArtifactPublisherTest;
 import com.asdasfa.jbs2bg.project.CustomMorphTargetEdits;
-import com.asdasfa.jbs2bg.project.ProjectSessions;
+import com.asdasfa.jbs2bg.project.ProjectSession;
 import com.asdasfa.jbs2bg.project.SliderChoiceSnapshot;
 import com.asdasfa.jbs2bg.project.SliderPresetEdits;
 import com.asdasfa.jbs2bg.testing.ManualExecutor;
@@ -62,7 +62,7 @@ class OutputFeatureTest {
         List<JobCoordinator.Frame> jobFrames = new java.util.ArrayList<>();
         jobs.observe(jobFrames::add);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("Captured"));
         projectFlow.apply(SliderPresetEdits.setSliderChoice("Captured",
                 new SliderChoiceSnapshot("Waist", true, Integer.valueOf(25), Integer.valueOf(75),
@@ -116,7 +116,7 @@ class OutputFeatureTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         OutputFeature feature = new OutputFeature(projectFlow,
                 () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
         feature.dispatch(new OutputFeature.Generate());
@@ -158,7 +158,7 @@ class OutputFeatureTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("Stable"));
         OutputFeature feature = new OutputFeature(projectFlow,
                 () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
@@ -197,7 +197,7 @@ class OutputFeatureTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         OutputFeature feature = new OutputFeature(projectFlow,
                 () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
         feature.dispatch(new OutputFeature.Generate());
@@ -228,7 +228,7 @@ class OutputFeatureTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("Captured"));
         OutputFeature feature = new OutputFeature(projectFlow,
                 () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
@@ -255,7 +255,7 @@ class OutputFeatureTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         OutputFeature feature = new OutputFeature(projectFlow,
                 () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
 
@@ -279,7 +279,7 @@ class OutputFeatureTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("Settings basis"));
         OutputFeature feature = new OutputFeature(projectFlow, currentSettings::get);
         feature.dispatch(new OutputFeature.Generate());
@@ -313,7 +313,7 @@ class OutputFeatureTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("Gated"));
         OutputFeature feature = new OutputFeature(projectFlow, currentSettings::get);
         long initialRevision = feature.frame().revision();
@@ -350,7 +350,7 @@ class OutputFeatureTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("LiveThenLost"));
         OutputFeature feature = new OutputFeature(projectFlow, currentSettings::get);
 
@@ -392,7 +392,7 @@ class OutputFeatureTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.create("Beta"));
         OutputFeature feature = new OutputFeature(projectFlow,
@@ -422,7 +422,7 @@ class OutputFeatureTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         String malformedName = "Broken\uD800";
         projectFlow.apply(SliderPresetEdits.create(malformedName));
         OutputFeature feature = new OutputFeature(projectFlow,
@@ -458,7 +458,7 @@ class OutputFeatureTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         String malformedName = "Broken\uD800";
         projectFlow.apply(SliderPresetEdits.create(malformedName));
         OutputFeature feature = new OutputFeature(projectFlow, currentSettings::get);
@@ -503,7 +503,7 @@ class OutputFeatureTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("Copied"));
         OutputFeature feature = new OutputFeature(projectFlow,
                 () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
@@ -532,7 +532,7 @@ class OutputFeatureTest {
         List<JobCoordinator.Frame> jobFrames = new java.util.ArrayList<>();
         jobs.observe(jobFrames::add);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("Captured export"));
         OutputFeature feature = new OutputFeature(projectFlow,
                 () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
@@ -580,7 +580,7 @@ class OutputFeatureTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("Retry export"));
         OutputFeature feature = new OutputFeature(projectFlow,
                 () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
@@ -618,7 +618,7 @@ class OutputFeatureTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.create("Beta"));
         OutputFeature feature = new OutputFeature(projectFlow,
@@ -661,7 +661,7 @@ class OutputFeatureTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("Alpha"));
         projectFlow.apply(SliderPresetEdits.create("Beta"));
         OutputFeature feature = new OutputFeature(projectFlow,
@@ -703,7 +703,7 @@ class OutputFeatureTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("Selected"));
         OutputFeature feature = new OutputFeature(projectFlow,
                 () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
@@ -740,7 +740,7 @@ class OutputFeatureTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("Shutdown"));
         OutputFeature feature = new OutputFeature(projectFlow,
                 () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));
@@ -779,7 +779,7 @@ class OutputFeatureTest {
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = coordinator(worker);
         WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
         projectFlow.apply(SliderPresetEdits.create("Available"));
         projectFlow.apply(CustomMorphTargetEdits.create("Unassigned", List.of()));
         OutputFeature feature = new OutputFeature(projectFlow,
@@ -830,7 +830,7 @@ class OutputFeatureTest {
             ManualExecutor worker = new ManualExecutor();
             JobCoordinator jobs = coordinator(worker);
             WorkbenchProjectFlow projectFlow = new WorkbenchProjectFlow(
-                    "BS2BG Preview", ProjectSessions.create(settings::snapshot), jobs);
+                    "BS2BG Preview", ProjectSession.create(settings::snapshot), jobs);
             projectFlow.apply(SliderPresetEdits.create("LockedExport"));
             OutputFeature feature = new OutputFeature(projectFlow,
                     () -> Optional.of(new OutputFeature.GenerationSettings(settings.snapshot(), false)));

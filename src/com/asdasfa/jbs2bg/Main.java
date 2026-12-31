@@ -15,7 +15,6 @@ import java.util.logging.Logger;
 
 import com.asdasfa.jbs2bg.data.Settings;
 import com.asdasfa.jbs2bg.project.ProjectSession;
-import com.asdasfa.jbs2bg.project.ProjectSessions;
 import com.asdasfa.jbs2bg.workbench.GenerationPreferencesStore;
 import com.asdasfa.jbs2bg.workbench.WorkbenchController;
 import com.asdasfa.jbs2bg.workbench.WorkbenchEnvironment;
@@ -72,7 +71,7 @@ public class Main extends Application {
         }
         settings = new Settings(profileDirectory);
         settingsInitialization = settings.reload();
-        ProjectSession projectSession = ProjectSessions.create(settings::snapshot);
+        ProjectSession projectSession = ProjectSession.create(settings::snapshot);
         jobWorker = Executors.newSingleThreadExecutor(
                 Thread.ofPlatform().name("bs2bg-job-worker").factory());
         jobCoordinator = new JobCoordinator(jobWorker, Platform::runLater, Clock.systemUTC(),
