@@ -18,6 +18,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -196,11 +198,12 @@ class Java25ToolchainGuardTest {
     }
 
     /**
-     * Asserts that at least one compiled production class exists under {@code packagePrefix} and that no
-     * constant-pool UTF-8 entry in those classes contains any token in {@code forbiddenTokens}.
+     * Asserts that at least one compiled production class exists under {@code packagePrefix} and that
+     * {@code collectViolations} records no violation details for any constant-pool UTF-8 entry in those classes.
      */
-    private static void assertPackageConstantPoolExcludes(String packagePrefix, List<String> forbiddenTokens,
-            String emptyMessage, String violationMessage) throws IOException, URISyntaxException {
+    private static void assertPackageConstantPoolHasNoViolations(String packagePrefix,
+            BiConsumer<String, Consumer<String>> collectViolations, String emptyMessage, String violationMessage)
+            throws IOException, URISyntaxException {
         List<String> violations = new ArrayList<>();
         Path classesRoot = productionClassesRoot();
         int scannedClasses = 0;
@@ -209,15 +212,26 @@ class Java25ToolchainGuardTest {
             if (!relative.startsWith(packagePrefix))
                 continue;
             scannedClasses++;
-            for (String constant : readConstantPoolText(classFile)) {
-                for (String token : forbiddenTokens) {
-                    if (constant.contains(token))
-                        violations.add(relative + " -> " + constant);
-                }
-            }
+            Consumer<String> recordViolation = detail -> violations.add(relative + " -> " + detail);
+            for (String constant : readConstantPoolText(classFile))
+                collectViolations.accept(constant, recordViolation);
         }
         assertTrue(scannedClasses > 0, emptyMessage);
         assertEquals(List.of(), violations, violationMessage);
+    }
+
+    /**
+     * Asserts that at least one compiled production class exists under {@code packagePrefix} and that no
+     * constant-pool UTF-8 entry in those classes contains any token in {@code forbiddenTokens}.
+     */
+    private static void assertPackageConstantPoolExcludes(String packagePrefix, List<String> forbiddenTokens,
+            String emptyMessage, String violationMessage) throws IOException, URISyntaxException {
+        assertPackageConstantPoolHasNoViolations(packagePrefix, (constant, recordViolation) -> {
+            for (String token : forbiddenTokens) {
+                if (constant.contains(token))
+                    recordViolation.accept(constant);
+            }
+        }, emptyMessage, violationMessage);
     }
 
     @Test
@@ -389,22 +403,13 @@ class Java25ToolchainGuardTest {
      */
     @Test
     void workbenchPackageReferencesOnlyPublicationHooksFromStorage() throws IOException, URISyntaxException {
-        List<String> violations = new ArrayList<>();
-        Path classesRoot = productionClassesRoot();
-        int scannedClasses = 0;
-        for (Path classFile : productionClassFiles()) {
-            String relative = classesRoot.relativize(classFile).toString().replace('\\', '/');
-            if (!relative.startsWith("com/asdasfa/jbs2bg/workbench/"))
-                continue;
-            scannedClasses++;
-            for (String constant : readConstantPoolText(classFile)) {
-                for (String disallowed : disallowedStorageReferences(constant))
-                    violations.add(relative + " -> " + disallowed + " (in " + constant + ")");
-            }
-        }
-        assertTrue(scannedClasses > 0,
-                "expected compiled production classes under com/asdasfa/jbs2bg/workbench/");
-        assertEquals(List.of(), violations,
+        assertPackageConstantPoolHasNoViolations(
+                "com/asdasfa/jbs2bg/workbench/",
+                (constant, recordViolation) -> {
+                    for (String disallowed : disallowedStorageReferences(constant))
+                        recordViolation.accept(disallowed + " (in " + constant + ")");
+                },
+                "expected compiled production classes under com/asdasfa/jbs2bg/workbench/",
                 "workbench package may reference only PublicationHooks from com.asdasfa.jbs2bg.storage");
     }
 

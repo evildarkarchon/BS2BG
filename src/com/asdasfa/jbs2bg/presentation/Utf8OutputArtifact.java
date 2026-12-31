@@ -4,7 +4,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
 /**
- * Immutable fixed-name Output artifact used for the Templates and Morphs INI documents.
+ * Immutable UTF-8 Output artifact used for the Templates and Morphs INI documents, whose filename can be retargeted
+ * via {@link #withFileName(String)}.
  */
 final class Utf8OutputArtifact implements OutputArtifact {
     private final String fileName;
