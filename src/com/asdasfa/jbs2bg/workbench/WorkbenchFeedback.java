@@ -272,18 +272,6 @@ public final class WorkbenchFeedback {
     }
 
     /**
-     * Keeps a concise InfoBar and status while retaining complete per-entry details in durable Activity.
-     *
-     * @param notification user-facing operation summary
-     * @param details complete details for assistive Activity inspection
-     * @return the newly committed feedback frame
-     */
-    public Frame publishDetailed(Notification notification, String details) {
-        return publish(notification, Optional.empty(), true,
-                Optional.of(requireText(details, "details")));
-    }
-
-    /**
      * Records Activity and status for a feature-owned pane outcome without creating a workbench-wide InfoBar.
      *
      * @param notification completely described operation outcome

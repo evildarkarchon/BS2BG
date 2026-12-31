@@ -13,7 +13,6 @@ import com.asdasfa.jbs2bg.data.Settings;
 import com.asdasfa.jbs2bg.presentation.ProjectDiagnosticFormatter;
 import com.asdasfa.jbs2bg.project.NpcMorphAssignmentIdentity;
 import com.asdasfa.jbs2bg.project.ProjectDiagnostic;
-import com.asdasfa.jbs2bg.project.DiagnosticSeverity;
 import com.asdasfa.jbs2bg.workbench.morphs.MorphsArea;
 import com.asdasfa.jbs2bg.workbench.morphs.MorphsFeature;
 import com.asdasfa.jbs2bg.workbench.npcdatabase.NpcDatabaseFeature;
@@ -153,6 +152,8 @@ public final class WorkbenchController {
     private SettingsJobRunner settingsJobs;
     // Owns window close, active-job shutdown waiting, dirty-Settings close continuations, and deferred refreshes.
     private WorkbenchCloseCoordinator closeCoordinator;
+    // Owns job-to-feedback projection, terminal deduplication, Activity retry, failure dialogs, and Project feedback.
+    private WorkbenchFeedbackCoordinator feedbackCoordinator;
     // The one Settings store from the attach environment; features read it, only Settings effects publish to it.
     private Settings settings;
     private OutputFeature outputFeature;
@@ -169,7 +170,6 @@ public final class WorkbenchController {
     private long renderedProjectSequence;
     private long renderedReplacementGeneration;
     private JobCoordinator.Subscription jobSubscription;
-    private long renderedTerminalAttemptId;
     // The four Area modules, each loaded from its own FXML in attach and keyed by the Area it renders.
     private final Map<WorkbenchNavigation.Area, WorkbenchArea> areaModules =
             new EnumMap<>(WorkbenchNavigation.Area.class);
@@ -198,29 +198,6 @@ public final class WorkbenchController {
     private static void configureSemanticIcon(ToggleButton button, IconKey key, String shortcut) {
         button.setGraphic(SemanticIcons.create(key, true));
         button.setAccessibleHelp("Semantic icon: " + key.accessibleName() + ". Keyboard shortcut: " + shortcut + ".");
-    }
-
-    /**
-     * Returns the one stable Activity name and terminal sentence fragment for a Project command.
-     */
-    private static OperationDescription operationDescription(WorkbenchProjectFlow.Intent intent) {
-        if (intent == null)
-            return new OperationDescription("Project operation", "Project operation completed");
-        return switch (intent) {
-            case NEW -> new OperationDescription("New Project", "New Project created");
-            case OPEN -> new OperationDescription("Open Project", "Project opened");
-            case SAVE, SAVE_AS -> new OperationDescription("Save Project", "Project saved");
-            case IMPORT_BODYSLIDE -> new OperationDescription("Import BodySlide Presets",
-                    "BodySlide presets imported");
-            case CLOSE -> new OperationDescription("Close Project", "Project closed");
-        };
-    }
-
-    /**
-     * Pluralizes the stable diagnostic count used by InfoBar, Activity, and status projections.
-     */
-    private static String diagnosticSummary(long count) {
-        return count + (count == 1 ? " diagnostic" : " diagnostics");
     }
 
     /**
@@ -374,6 +351,7 @@ public final class WorkbenchController {
         // settingsJobs during load, before closeCoordinator subscribes, so Settings controls paint first.
         loadAreas(portraits);
         closeCoordinator = new WorkbenchCloseCoordinator(projectFlow, settingsFeature, settingsJobs, new CloseHost());
+        feedbackCoordinator = new WorkbenchFeedbackCoordinator(projectFlow.jobs(), feedback, new FeedbackHost());
         configureProjectCommands();
         configureNavigation();
         configureDrawerGeometry();
@@ -692,6 +670,72 @@ public final class WorkbenchController {
     }
 
     /**
+     * Narrow host adapter exposing shell-owned job controls, Project/Area rendering, feedback rendering, and failure
+     * dialogs to {@link WorkbenchFeedbackCoordinator}.
+     */
+    private final class FeedbackHost implements WorkbenchFeedbackCoordinator.Host {
+        /**
+         * Updates dispatch gating, global command availability, Project or Area projections, progress, active status,
+         * Cancel, and Retry controls for one committed job frame.
+         */
+        @Override
+        public void renderJobSurface(JobCoordinator.Frame frame,
+                                     WorkbenchFeedbackCoordinator.JobSurfaceProjection projection) {
+            Objects.requireNonNull(frame, "frame");
+            Objects.requireNonNull(projection, "projection");
+            pipeline.acceptJobFrame(frame);
+            boolean blocked = projection.globalActionsBlocked();
+            newProjectMenuItem.setDisable(blocked);
+            openProjectMenuItem.setDisable(blocked);
+            saveProjectMenuItem.setDisable(blocked);
+            themeChoice.setDisable(blocked);
+            saveAsProjectMenuItem.setDisable(blocked);
+            if (projection.reconcileProject()) {
+                // The job terminal record is the authoritative feedback source for async work; replacement resets
+                // follow the Project frame's replacementGeneration rather than inspecting operation names.
+                render(projectFlow.frame());
+            } else {
+                context = buildContext();
+                renderAreas();
+            }
+            projection.activeJob().ifPresentOrElse(activeJob -> {
+                operationProgress.setManaged(true);
+                operationProgress.setVisible(true);
+                operationProgress.setProgress(activeJob.progress().orElse(ProgressBar.INDETERMINATE_PROGRESS));
+                operationProgress.setAccessibleHelp(activeJob.progressAccessibleHelp());
+                statusText.setText(activeJob.statusText());
+                statusText.setAccessibleHelp(activeJob.statusAccessibleHelp());
+            }, () -> {
+                operationProgress.setManaged(false);
+                operationProgress.setVisible(false);
+            });
+            cancelOperationButton.setDisable(projection.cancelControl().disabled());
+            cancelOperationButton.setAccessibleHelp(projection.cancelControl().accessibleHelp());
+            renderRetryControl(projection.retryControl());
+        }
+
+        /** Applies the projected Activity Retry button disabled state and accessible help. */
+        @Override
+        public void renderRetryControl(WorkbenchFeedbackCoordinator.RetryControl control) {
+            Objects.requireNonNull(control, "control");
+            retryActivityButton.setDisable(control.disabled());
+            retryActivityButton.setAccessibleHelp(control.accessibleHelp());
+        }
+
+        /** Renders one committed feedback frame into InfoBar, Activity, and status controls. */
+        @Override
+        public void renderFeedback(WorkbenchFeedback.Frame frame) {
+            WorkbenchController.this.renderFeedback(Objects.requireNonNull(frame, "frame"));
+        }
+
+        /** Presents one typed failure modal through the shared dispatch pipeline. */
+        @Override
+        public WorkbenchFeedback.DialogAction showFailureDialog(WorkbenchFeedback.DialogSpec spec) {
+            return pipeline.fail(Objects.requireNonNull(spec, "spec"));
+        }
+    }
+
+    /**
      * Refreshes Output against live generation settings and renders the drawer against the current context.
      * Rebuilding {@link #context} first ensures async preference completions (which run before
      * {@link #renderJobFrame}) paint against the newly settled job-activity state rather than the stale active-job
@@ -762,50 +806,18 @@ public final class WorkbenchController {
     }
 
     /**
-     * Connects nonmodal dismissal while leaving the durable Activity record and terminal status intact.
+     * Connects nonmodal dismissal, Activity selection, Cancel, and Retry controls to feedback coordination while
+     * leaving durable Activity records and terminal status intact.
      */
     private void configureFeedback() {
         activityList.setCellFactory(list -> new ActivityCell());
         activityList.getSelectionModel().selectedItemProperty().addListener((observable, previous, selected) ->
-                updateActivityRetry(selected));
+                feedbackCoordinator.selectActivity(selected));
         dismissInfoBarButton.setOnAction(event -> renderFeedback(feedback.dismissInfoBar()));
-        retryActivityButton.setOnAction(event -> retrySelectedActivity());
+        retryActivityButton.setOnAction(event -> feedbackCoordinator.retrySelectedActivity());
         cancelOperationButton.setOnAction(event -> projectFlow.jobs().requestCancel());
-        cancelOperationButton.setDisable(true);
-        cancelOperationButton.setAccessibleHelp("No cancellable operation is currently active.");
         operationProgress.setProgress(0.0);
-        operationProgress.setManaged(false);
-        operationProgress.setVisible(false);
-    }
-
-    /** Enables Activity Retry only while its factory is still retained and coordinator admission is open. */
-    private void updateActivityRetry(WorkbenchFeedback.ActivityRecord selected) {
-        boolean available = selected != null
-                && selected.jobDetails().stream().anyMatch(details -> projectFlow.jobs().isRetryAvailable(
-                        new JobCoordinator.AttemptId(details.attemptId())))
-                && !jobFrame().active()
-                && !jobFrame().shutdownRequested();
-        retryActivityButton.setDisable(!available);
-        retryActivityButton.setAccessibleHelp(available
-                ? "Starts a new attempt linked to attempt "
-                + selected.jobDetails().orElseThrow().attemptId() + " with freshly captured inputs."
-                : "Select a retryable failed Activity record while no operation is active.");
-    }
-
-    /** Requests a coordinator-owned retry and reports an ordinary dynamic admission rejection through status. */
-    private void retrySelectedActivity() {
-        WorkbenchFeedback.ActivityRecord selected = activityList.getSelectionModel().getSelectedItem();
-        if (selected == null || selected.jobDetails().isEmpty())
-            return;
-        JobCoordinator.Admission admission = projectFlow.jobs().retry(new JobCoordinator.AttemptId(
-                selected.jobDetails().orElseThrow().attemptId()));
-        if (!admission.admitted()) {
-            String reason = admission.activeOperation().orElse("Retry is not available");
-            retryActivityButton.setAccessibleHelp(reason);
-            renderFeedback(feedback.publishStatus(new WorkbenchFeedback.Notification(
-                    "Retry " + selected.operation(), WorkbenchFeedback.Severity.INFORMATION,
-                    reason, WorkbenchFeedback.Disposition.CANCELLED)));
-        }
+        feedbackCoordinator.initializeControls();
     }
 
     /**
@@ -1144,7 +1156,7 @@ public final class WorkbenchController {
                     && current.frame().sequence() != renderedProjectSequence;
             render(current.frame());
             if (publishFeedback)
-                publishProjectFeedback(intent, current.frame());
+                feedbackCoordinator.publishProjectOutcome(intent, current.frame());
             if (current.effect().isEmpty()) {
                 if (returnTarget != null)
                     requestFocus(returnTarget);
@@ -1173,17 +1185,9 @@ public final class WorkbenchController {
                         "CLOSE_WINDOW returns before completing platform effects");
             };
             if (response.kind() == WorkbenchProjectFlow.ResponseKind.CANCELLED)
-                publishProjectCancellation(intent);
+                feedbackCoordinator.publishProjectCancellation(intent);
             current = projectFlow.respond(effect.token(), response);
         }
-    }
-
-    /** Publishes an accepted chooser or confirmation cancellation without inventing a Project publication. */
-    private void publishProjectCancellation(WorkbenchProjectFlow.Intent intent) {
-        OperationDescription operation = operationDescription(intent);
-        renderFeedback(feedback.publishActivity(new WorkbenchFeedback.Notification(
-                operation.name(), WorkbenchFeedback.Severity.INFORMATION,
-                operation.name() + " cancelled.", WorkbenchFeedback.Disposition.CANCELLED)));
     }
 
     /**
@@ -1249,165 +1253,12 @@ public final class WorkbenchController {
     }
 
     /**
-     * Projects one coordinator frame into global admission, progress, cancellation, Activity, and shutdown UI, and
-     * fans a fresh context out to every Area.
+     * Routes each committed job frame through feedback coordination before close coordination in strict
+     * single-observer order.
      */
     private void renderJobFrame(JobCoordinator.Frame frame) {
-        Objects.requireNonNull(frame, "frame");
-        boolean blocked = frame.active() || frame.shutdownRequested();
-        pipeline.acceptJobFrame(frame);
-        newProjectMenuItem.setDisable(blocked);
-        openProjectMenuItem.setDisable(blocked);
-        saveProjectMenuItem.setDisable(blocked);
-        themeChoice.setDisable(blocked);
-        saveAsProjectMenuItem.setDisable(blocked);
-        context = buildContext();
-        renderAreas();
-        updateActivityRetry(activityList.getSelectionModel().getSelectedItem());
-
-        Optional<JobCoordinator.Attempt> current = frame.attempt();
-        if (frame.active() && current.isPresent()) {
-            JobCoordinator.Attempt attempt = current.orElseThrow();
-            renderActiveJob(attempt);
-        } else {
-            operationProgress.setManaged(false);
-            operationProgress.setVisible(false);
-            cancelOperationButton.setDisable(true);
-            cancelOperationButton.setAccessibleHelp("No cancellable operation is currently active.");
-        }
-
-        if (current.isPresent() && current.orElseThrow().lifecycle().terminal()) {
-            JobCoordinator.Attempt terminal = current.orElseThrow();
-            // The job terminal record is the authoritative feedback source for async work; replacement resets follow
-            // the Project frame's replacementGeneration rather than inspecting operation names.
-            render(projectFlow.frame());
-            if (terminal.id().value() > renderedTerminalAttemptId) {
-                renderedTerminalAttemptId = terminal.id().value();
-                renderTerminalJob(terminal);
-            }
-        }
-
+        feedbackCoordinator.onJobFrame(frame);
         closeCoordinator.onJobFrame(frame);
-    }
-
-    /**
-     * Renders truthful active phase progress and cancellation availability without inventing percentages.
-     */
-    private void renderActiveJob(JobCoordinator.Attempt attempt) {
-        JobCoordinator.Progress progress = attempt.progress();
-        operationProgress.setManaged(true);
-        operationProgress.setVisible(true);
-        String progressText;
-        if (progress.completedUnits().isPresent()) {
-            long completed = progress.completedUnits().orElseThrow();
-            long total = progress.totalUnits().orElseThrow();
-            operationProgress.setProgress((double) completed / (double) total);
-            progressText = progress.percentage().orElseThrow() + "%";
-        } else {
-            operationProgress.setProgress(ProgressBar.INDETERMINATE_PROGRESS);
-            progressText = "indeterminate";
-        }
-        operationProgress.setAccessibleHelp(attempt.operation().name() + ", " + progress.phase() + ", "
-                + progressText + ".");
-        statusText.setText(attempt.operation().name() + " — " + progress.phase()
-                + (progress.percentage().isPresent() ? " — " + progress.percentage().orElseThrow() + "%" : ""));
-        statusText.setAccessibleHelp(attempt.operation().name() + ", " + progress.phase() + ", "
-                + progressText + ".");
-        cancelOperationButton.setDisable(!progress.cancellable());
-        cancelOperationButton.setAccessibleHelp(progress.cancellable()
-                ? "Cancel " + attempt.operation().name() + " at its next safe point."
-                : attempt.lifecycle() == JobCoordinator.Lifecycle.CANCELLING
-                ? "Cancellation was accepted; waiting for a safe point."
-                : "The operation is finishing an atomic commit and can no longer be cancelled.");
-    }
-
-    /**
-     * Publishes one terminal job consistently and opens a modal only for a failure requiring user action.
-     */
-    private void renderTerminalJob(JobCoordinator.Attempt attempt) {
-        WorkbenchFeedback.Severity severity;
-        WorkbenchFeedback.Disposition disposition;
-        switch (attempt.lifecycle()) {
-            case COMPLETED:
-                severity = WorkbenchFeedback.Severity.SUCCESS;
-                disposition = WorkbenchFeedback.Disposition.COMPLETED;
-                break;
-            case COMPLETED_WITH_ISSUES:
-                severity = WorkbenchFeedback.Severity.WARNING;
-                disposition = WorkbenchFeedback.Disposition.COMPLETED_WITH_ISSUES;
-                break;
-            case CANCELLED:
-                severity = WorkbenchFeedback.Severity.INFORMATION;
-                disposition = WorkbenchFeedback.Disposition.CANCELLED;
-                break;
-            case FAILED:
-                severity = WorkbenchFeedback.Severity.FAILURE;
-                disposition = WorkbenchFeedback.Disposition.FAILED;
-                break;
-            case RUNNING, CANCELLING, FINISHING:
-                throw new IllegalArgumentException("Only terminal attempts can publish terminal feedback");
-            default:
-                throw new IllegalStateException("Unsupported job lifecycle");
-        }
-        WorkbenchFeedback.JobDetails details = new WorkbenchFeedback.JobDetails(attempt.id().value(),
-                attempt.retryOf().map(JobCoordinator.AttemptId::value), attempt.operation().sourceLabels(),
-                attempt.operation().destinationLabels(), attempt.operation().capturedBasis(),
-                attempt.effectsCommitted(), attempt.diagnostics().stream()
-                .map(JobCoordinator.Diagnostic::code).toList(),
-                attempt.retryAvailable());
-        WorkbenchFeedback.Notification notification = new WorkbenchFeedback.Notification(
-                attempt.operation().name(), severity, attempt.summary(), disposition);
-        renderFeedback(feedback.publish(notification, Optional.of(details)));
-
-        if (attempt.lifecycle() == JobCoordinator.Lifecycle.FAILED)
-            showJobFailure(attempt);
-    }
-
-    /**
-     * Publishes and completes a typed failure dialog, translating Retry to a fresh linked attempt.
-     */
-    private void showJobFailure(JobCoordinator.Attempt attempt) {
-        String details = attempt.diagnostics().isEmpty()
-                ? attempt.summary()
-                : String.join(System.lineSeparator(), attempt.diagnostics().stream()
-                .map(diagnostic -> diagnostic.code() + ": " + diagnostic.message()
-                        + diagnostic.details().map(value -> System.lineSeparator() + value).orElse(""))
-                .toList());
-        boolean retryable = attempt.retryAvailable() && projectFlow.jobs().isRetryAvailable(attempt.id())
-                && !jobFrame().shutdownRequested();
-        WorkbenchFeedback.DialogSpec spec = WorkbenchFeedback.DialogSpec.failure(
-                attempt.operation().name() + " failed", attempt.summary(), details, retryable);
-        WorkbenchFeedback.DialogAction action = pipeline.fail(spec);
-        if (action == WorkbenchFeedback.DialogAction.RETRY && retryable)
-            projectFlow.jobs().retry(attempt.id());
-    }
-
-    /**
-     * Publishes one Project outcome with validation/failure distinctions and a truthful terminal disposition.
-     */
-    private void publishProjectFeedback(WorkbenchProjectFlow.Intent intent, WorkbenchProjectFlow.Frame frame) {
-        OperationDescription operation = operationDescription(intent);
-        long diagnosticCount = frame.diagnostics().size();
-        boolean failed = frame.diagnostics().stream()
-                .anyMatch(diagnostic -> diagnostic.getSeverity() == DiagnosticSeverity.ERROR);
-        WorkbenchFeedback.Severity severity;
-        WorkbenchFeedback.Disposition disposition;
-        String message;
-        if (failed) {
-            severity = WorkbenchFeedback.Severity.FAILURE;
-            disposition = WorkbenchFeedback.Disposition.FAILED;
-            message = operation.name() + " failed with " + diagnosticSummary(diagnosticCount) + ".";
-        } else if (diagnosticCount > 0) {
-            severity = WorkbenchFeedback.Severity.WARNING;
-            disposition = WorkbenchFeedback.Disposition.COMPLETED_WITH_ISSUES;
-            message = operation.completedText() + " with " + diagnosticSummary(diagnosticCount) + ".";
-        } else {
-            severity = WorkbenchFeedback.Severity.SUCCESS;
-            disposition = WorkbenchFeedback.Disposition.COMPLETED;
-            message = operation.completedText() + ".";
-        }
-        renderFeedback(feedback.publish(new WorkbenchFeedback.Notification(
-                operation.name(), severity, message, disposition)));
     }
 
     /**
@@ -1441,17 +1292,6 @@ public final class WorkbenchController {
         UiaListHelper.setKeyedChildIfChanged(statusIconHost.getChildren(), status.severity().icon(),
                 icon -> SemanticIcons.create(icon, true));
         SeverityStyle.apply(statusText, status.severity());
-    }
-
-    /**
-     * Typed user-facing operation wording kept together so Activity and terminal summaries cannot drift.
-     */
-    private record OperationDescription(String name, String completedText) {
-        /** Rejects incomplete wording values used by user-facing feedback projections. */
-        private OperationDescription {
-            Objects.requireNonNull(name, "name");
-            Objects.requireNonNull(completedText, "completedText");
-        }
     }
 
     /**

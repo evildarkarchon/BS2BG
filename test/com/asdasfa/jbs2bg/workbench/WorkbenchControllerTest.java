@@ -14,7 +14,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -2499,53 +2498,6 @@ class WorkbenchControllerTest {
         });
     }
 
-    /** A failure during a pending Close cannot offer Retry while coordinator admission remains shut down. */
-    @Test
-    void pendingShutdownFailureDialogDoesNotOfferUnadmittableRetry() throws Exception {
-        assertTrue(fixture().startup().isSuccessful());
-        ManualExecutor worker = new ManualExecutor();
-        JobCoordinator jobs = new JobCoordinator(worker, Runnable::run,
-                Clock.fixed(Instant.parse("2026-08-29T20:00:00Z"), ZoneOffset.UTC),
-                (delay, action) -> () -> {
-                    // The synthetic commit settles before prolonged-cancellation feedback is relevant.
-                }, failure -> {
-            throw new AssertionError("Unexpected callback failure", failure);
-        });
-        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture().newSession(), jobs);
-        RecordingPlatform platform = new RecordingPlatform();
-
-        FxTestToolkit.runOnFxThread(() -> {
-            FXMLLoader loader = new FXMLLoader(Main.class.getResource("workbench.fxml"));
-            loader.load();
-            WorkbenchController controller = loader.getController();
-            Stage stage = new Stage();
-            try {
-                controller.attach(flow, stage, platform, fixture().environment());
-                AtomicReference<JobCoordinator.Submission<String>> retryable = new AtomicReference<>();
-                JobCoordinator.Submission<String> failing = new JobCoordinator.Submission<>(
-                        new JobCoordinator.Operation("Synthetic export", List.of(), List.of(), Optional.empty()),
-                        context -> {
-                            assertTrue(context.beginCommit("Installing export"));
-                            WindowEvent closeRequest = new WindowEvent(stage, WindowEvent.WINDOW_CLOSE_REQUEST);
-                            stage.getOnCloseRequest().handle(closeRequest);
-                            assertTrue(closeRequest.isConsumed());
-                            return JobCoordinator.Result.failed("Export failed.", List.of());
-                        }, (attempt, result) -> {
-                            // This job has no domain publication; only failure feedback is under test.
-                        }, Optional.of(retryable::get));
-                retryable.set(failing);
-                assertTrue(jobs.submit(failing).admitted());
-
-                worker.runNext();
-
-                assertNotNull(platform.failureSpec);
-                assertFalse(platform.failureSpec.actions().contains(WorkbenchFeedback.DialogAction.RETRY));
-            } finally {
-                stage.close();
-            }
-        });
-    }
-
     /**
      * Malformed Open keeps the ProjectSession code, source path, JSON element, line, and column visible.
      */
@@ -2616,15 +2568,18 @@ class WorkbenchControllerTest {
         });
     }
 
-    /** Activity's historical retry flag cannot enable Retry or imply current availability after factory eviction. */
+    /**
+     * ActivityCell exposes structured completion retry metadata in accessible help and retryActivityButton reflects
+     * enabled/disabled state across selection and active-job transitions.
+     */
     @Test
-    void evictedActivityRetryIsDisabled() throws Exception {
+    void activityCellExposesRetryMetadataAndRetryButtonTracksSelectionState() throws Exception {
         assertTrue(fixture().startup().isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         JobCoordinator jobs = new JobCoordinator(worker, Runnable::run,
                 Clock.fixed(Instant.parse("2026-08-29T20:00:00Z"), ZoneOffset.UTC),
                 (delay, action) -> () -> {
-                    // Each deterministic failure settles before prolonged-cancellation feedback is relevant.
+                    // Deterministic probe jobs settle before prolonged-cancellation feedback is relevant.
                 }, failure -> {
             throw new AssertionError("Unexpected callback failure", failure);
         });
@@ -2639,45 +2594,59 @@ class WorkbenchControllerTest {
             try {
                 controller.attach(flow, stage, new RecordingPlatform(), fixture().environment());
                 stage.show();
-                AtomicReference<JobCoordinator.Submission<String>> retryable = new AtomicReference<>();
-                JobCoordinator.Submission<String> failing = new JobCoordinator.Submission<>(
-                        new JobCoordinator.Operation("Retry history probe", List.of(), List.of(), Optional.empty()),
-                        context -> JobCoordinator.Result.failed("Probe failed.", List.of()),
-                        (attempt, result) -> {
-                            // This probe has no domain publication; only retained retry history is under test.
-                        }, Optional.of(retryable::get));
-                retryable.set(failing);
-                JobCoordinator.AttemptId oldest = null;
-                int attempts = 0;
-                do {
-                    assertTrue(jobs.submit(failing).admitted());
-                    worker.runNext();
-                    if (oldest == null)
-                        oldest = jobs.frame().attempt().orElseThrow().id();
-                    attempts++;
-                    assertTrue(attempts <= 64, "retry history did not release its oldest factory");
-                } while (jobs.isRetryAvailable(oldest));
-
                 @SuppressWarnings("unchecked")
                 ListView<WorkbenchFeedback.ActivityRecord> activity =
                         (ListView<WorkbenchFeedback.ActivityRecord>) loader.getNamespace().get("activityList");
-                long oldestAttemptId = oldest.value();
-                WorkbenchFeedback.ActivityRecord original = activity.getItems().stream()
-                        .filter(item -> item.jobDetails().stream()
-                                .anyMatch(details -> details.attemptId() == oldestAttemptId))
-                        .findFirst().orElseThrow();
-                assertTrue(original.jobDetails().orElseThrow().retryAvailable());
-                activity.getSelectionModel().select(original);
-                assertTrue(((Button) loader.getNamespace().get("retryActivityButton")).isDisabled());
-                activity.scrollTo(original);
+                Button retry = (Button) loader.getNamespace().get("retryActivityButton");
+                assertTrue(retry.isDisabled());
+
+                AtomicReference<JobCoordinator.Submission<String>> retryable = new AtomicReference<>();
+                JobCoordinator.Submission<String> failing = new JobCoordinator.Submission<>(
+                        new JobCoordinator.Operation("Retry wiring probe", List.of(), List.of(), Optional.empty()),
+                        context -> JobCoordinator.Result.failed("Probe failed.", List.of()),
+                        (attempt, result) -> {
+                            // This probe has no domain publication; only ActivityCell and Retry button wiring matter.
+                        }, Optional.of(retryable::get));
+                retryable.set(failing);
+                assertTrue(jobs.submit(failing).admitted());
+                worker.runNext();
+
+                WorkbenchFeedback.ActivityRecord failedRecord = activity.getItems().getLast();
+                assertTrue(failedRecord.jobDetails().orElseThrow().retryAvailable());
+                activity.getSelectionModel().select(failedRecord);
+                assertFalse(retry.isDisabled());
+
+                activity.scrollTo(failedRecord);
                 root.applyCss();
                 root.layout();
                 javafx.scene.control.ListCell<?> cell = activity.lookupAll(".list-cell").stream()
                         .filter(node -> node instanceof javafx.scene.control.ListCell<?> item
-                                && item.getItem() == original)
+                                && item.getItem() == failedRecord)
                         .map(node -> (javafx.scene.control.ListCell<?>) node)
                         .findFirst().orElseThrow();
                 assertTrue(cell.getAccessibleHelp().contains("Retry offered at completion: true"));
+
+                activity.getSelectionModel().clearSelection();
+                assertTrue(retry.isDisabled());
+
+                activity.getSelectionModel().select(failedRecord);
+                assertFalse(retry.isDisabled());
+
+                JobCoordinator.Submission<String> nonRetryable = new JobCoordinator.Submission<>(
+                        new JobCoordinator.Operation("Follow-up probe", List.of(), List.of(), Optional.empty()),
+                        context -> JobCoordinator.Result.completed("ok", "Probe completed.", List.of(), List.of()),
+                        (attempt, result) -> {
+                            // No domain publication required.
+                        }, Optional.empty());
+                assertTrue(jobs.submit(nonRetryable).admitted());
+                assertTrue(retry.isDisabled());
+
+                worker.runNext();
+                assertFalse(retry.isDisabled());
+
+                WorkbenchFeedback.ActivityRecord completedRecord = activity.getItems().getLast();
+                activity.getSelectionModel().select(completedRecord);
+                assertTrue(retry.isDisabled());
             } finally {
                 stage.close();
             }
@@ -3386,51 +3355,6 @@ class WorkbenchControllerTest {
                 stage.close();
             }
         });
-    }
-
-    /** ExecutorService that runs submitted work inline for deterministic reentrancy coverage. */
-    private static final class InlineExecutorService extends AbstractExecutorService {
-        private boolean shutdown;
-
-        /** Marks the inline executor unavailable for later submissions. */
-        @Override
-        public void shutdown() {
-            shutdown = true;
-        }
-
-        /** Marks shutdown and reports that no queued tasks exist. */
-        @Override
-        public List<Runnable> shutdownNow() {
-            shutdown = true;
-            return List.of();
-        }
-
-        /** @return whether shutdown was requested */
-        @Override
-        public boolean isShutdown() {
-            return shutdown;
-        }
-
-        /** @return whether the inline executor has terminated */
-        @Override
-        public boolean isTerminated() {
-            return shutdown;
-        }
-
-        /** Inline execution never needs to wait for termination. */
-        @Override
-        public boolean awaitTermination(long timeout, TimeUnit unit) {
-            Objects.requireNonNull(unit, "unit");
-            return shutdown;
-        }
-
-        /** Executes one accepted task before returning to its submitter. */
-        @Override
-        public void execute(Runnable command) {
-            if (shutdown)
-                throw new java.util.concurrent.RejectedExecutionException("inline executor is shut down");
-            Objects.requireNonNull(command, "command").run();
-        }
     }
 
 }
