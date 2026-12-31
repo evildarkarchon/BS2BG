@@ -12,17 +12,21 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.asdasfa.jbs2bg.project.ChangedOutcome;
+import com.asdasfa.jbs2bg.project.DiagnosticSeverity;
 import com.asdasfa.jbs2bg.project.NpcMorphAssignmentIdentity;
 import com.asdasfa.jbs2bg.project.NpcMorphAssignmentEdits;
+import com.asdasfa.jbs2bg.project.ProjectDiagnostic;
 import com.asdasfa.jbs2bg.project.ProjectDiagnosticCodes;
 import com.asdasfa.jbs2bg.project.ProjectSession;
 import com.asdasfa.jbs2bg.project.ProjectSessions;
 import com.asdasfa.jbs2bg.project.SliderPresetEdits;
+import com.asdasfa.jbs2bg.project.SourceLocation;
 import com.asdasfa.jbs2bg.workbench.WorkbenchProjectFlow;
 import com.asdasfa.jbs2bg.filtering.ColumnCriterion;
 
@@ -191,5 +195,72 @@ class NpcDatabasePromotionTest {
                 report.entries().getFirst().diagnostics().getFirst().getCode());
         assertTrue(session.getSnapshot().getNpcMorphAssignments().isEmpty());
         assertEquals("A", feature.frame().selectedRow().orElseThrow().getFormId());
+    }
+
+    /** Single Add classifies CancelledOutcome as CANCELLED without counting it as rejected or changing selection. */
+    @Test
+    void addSelectedClassifiesCancelledOutcomeAsCancelled() throws Exception {
+        Path source = temporaryDirectory.resolve("cancel-single.txt");
+        Files.writeString(source, "Master.esm | Amber | First | NordRace | 00000A\n");
+        ScriptedPromotionSession session = new ScriptedPromotionSession(ProjectSessions.create(emptySettings()));
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session);
+        NpcDatabaseFeature feature = feature(flow);
+        feature.commitSource(NpcDatabaseSourceReader.read(source));
+        NpcMorphAssignmentIdentity identity = new NpcMorphAssignmentIdentity("Master.esm", "First");
+        assertTrue(feature.dispatch(new NpcDatabaseFeature.SelectRow(identity)).accepted());
+        session.cancelApplies();
+
+        NpcDatabaseFeature.PromotionReport report = addSelected(feature);
+
+        assertEquals(1, report.entries().size());
+        assertEquals(NpcDatabaseFeature.PromotionStatus.CANCELLED, report.entries().getFirst().status());
+        assertEquals(0, report.addedCount());
+        assertEquals(0, report.duplicateCount());
+        assertEquals(0, report.rejectedCount());
+        assertEquals(1, report.cancelledCount());
+        assertTrue(session.getSnapshot().getNpcMorphAssignments().isEmpty());
+        assertEquals(identity, feature.frame().selectedRow()
+                .map(row -> new NpcMorphAssignmentIdentity(row.getMod(), row.getEditorId())).orElseThrow());
+        assertEquals(Optional.empty(), returnAssignment(feature));
+    }
+
+    /** Add All classifies cancelled rows separately from rejected and failed rows in request order. */
+    @Test
+    void addAllClassifiesCancelledRowsWithoutCountingThemAsRejected() throws Exception {
+        Path source = temporaryDirectory.resolve("cancel-bulk.txt");
+        Files.writeString(source, "Master.esm | Existing | Existing01 | NordRace | 00000A\n"
+                + "Master.esm | Added | Added01 | NordRace | 00000B\n"
+                + "Master.esm | BadForm | Bad01 | NordRace | XYZ\n"
+                + "Master.esm | Broken | Failed01 | NordRace | 00000C\n"
+                + "Master.esm | Stopped | Cancelled01 | NordRace | 00000D\n");
+        ScriptedPromotionSession session = new ScriptedPromotionSession(ProjectSessions.create(emptySettings()));
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session);
+        flow.apply(NpcMorphAssignmentEdits.create("Existing", "Master.esm", "Existing01", "NordRace", "A"));
+        ProjectDiagnostic failure = new ProjectDiagnostic("TEST_PROMOTION_FAILED", DiagnosticSeverity.ERROR,
+                new SourceLocation(Optional.empty(), Optional.of("npc-promotion"), OptionalInt.empty(),
+                        OptionalInt.empty()),
+                "Promotion failed unexpectedly.");
+        session.failBulkRow("Failed01", failure);
+        session.cancelBulkRow("Cancelled01");
+        NpcDatabaseFeature feature = feature(flow);
+        feature.commitSource(NpcDatabaseSourceReader.read(source));
+
+        NpcDatabaseFeature.PromotionReport report = addAllVisible(feature);
+
+        assertEquals(5, report.entries().size());
+        assertEquals(List.of(NpcDatabaseFeature.PromotionStatus.DUPLICATE,
+                        NpcDatabaseFeature.PromotionStatus.ADDED,
+                        NpcDatabaseFeature.PromotionStatus.REJECTED,
+                        NpcDatabaseFeature.PromotionStatus.FAILED,
+                        NpcDatabaseFeature.PromotionStatus.CANCELLED),
+                report.entries().stream().map(NpcDatabaseFeature.PromotionEntry::status).toList());
+        assertEquals(1, report.addedCount());
+        assertEquals(1, report.duplicateCount());
+        assertEquals(2, report.rejectedCount());
+        assertEquals(1, report.cancelledCount());
+        assertEquals(Optional.of(new NpcMorphAssignmentIdentity("Master.esm", "Added01")),
+                report.lastAddedIdentity());
+        assertEquals(List.of(failure), report.entries().get(3).diagnostics());
+        assertTrue(report.entries().get(4).diagnostics().isEmpty());
     }
 }

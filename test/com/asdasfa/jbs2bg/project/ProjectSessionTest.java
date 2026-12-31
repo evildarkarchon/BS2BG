@@ -423,6 +423,35 @@ class ProjectSessionTest {
     }
 
     /**
+     * Verifies that ProjectOutcome is publicly sealed to its exact five public final
+     * concrete subtypes and keeps its minimal snapshot/diagnostics public contract.
+     */
+    @Test
+    void projectOutcomeIsSealedToItsFiveConcreteSubtypes() {
+        assertTrue(ProjectOutcome.class.isSealed());
+        assertTrue(Modifier.isPublic(ProjectOutcome.class.getModifiers()));
+        assertTrue(Modifier.isAbstract(ProjectOutcome.class.getModifiers()));
+
+        Class<?>[] permitted = ProjectOutcome.class.getPermittedSubclasses();
+        assertNotNull(permitted);
+        Set<Class<?>> expectedSubtypes = Set.of(ChangedOutcome.class, UnchangedOutcome.class,
+                RejectedOutcome.class, FailedOutcome.class, CancelledOutcome.class);
+        assertEquals(expectedSubtypes, Set.of(permitted));
+        assertEquals(expectedSubtypes.size(), permitted.length);
+        for (Class<?> subtype : permitted) {
+            assertTrue(Modifier.isPublic(subtype.getModifiers()), subtype.getSimpleName() + " must be public");
+            assertTrue(Modifier.isFinal(subtype.getModifiers()), subtype.getSimpleName() + " must be final");
+        }
+
+        Set<String> publicMethods = new HashSet<>();
+        for (Method method : ProjectOutcome.class.getDeclaredMethods()) {
+            if (Modifier.isPublic(method.getModifiers()))
+                publicMethods.add(method.getName());
+        }
+        assertEquals(Set.of("getSnapshot", "getDiagnostics"), publicMethods);
+    }
+
+    /**
      * Verifies that callers can distinguish all operation outcomes while consuming
      * one immutable snapshot and structured diagnostic contract.
      */
@@ -437,13 +466,14 @@ class ProjectSessionTest {
 
         List<ProjectOutcome> outcomes = Arrays.asList(new ChangedOutcome(snapshot, diagnostics),
                 new UnchangedOutcome(snapshot, diagnostics), new RejectedOutcome(snapshot, diagnostics),
-                new FailedOutcome(snapshot, diagnostics));
+                new FailedOutcome(snapshot, diagnostics), new CancelledOutcome(snapshot, diagnostics));
         diagnostics.clear();
 
         assertEquals(ChangedOutcome.class, outcomes.getFirst().getClass());
         assertEquals(UnchangedOutcome.class, outcomes.get(1).getClass());
         assertEquals(RejectedOutcome.class, outcomes.get(2).getClass());
         assertEquals(FailedOutcome.class, outcomes.get(3).getClass());
+        assertEquals(CancelledOutcome.class, outcomes.get(4).getClass());
         for (ProjectOutcome outcome : outcomes) {
             assertSame(snapshot, outcome.getSnapshot());
             assertEquals(1, outcome.getDiagnostics().size());

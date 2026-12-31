@@ -86,39 +86,13 @@ final class DefaultProjectSession implements ProjectSession {
      * @return equivalent typed outcome carrying the final snapshot
      */
     private static ProjectOutcome outcomeAtSnapshot(ProjectOutcome outcome, ProjectSnapshot finalSnapshot) {
-        switch (importOutcomeKind(outcome)) {
-            case CHANGED:
-                return new ChangedOutcome(finalSnapshot, outcome.getDiagnostics());
-            case REJECTED:
-                return new RejectedOutcome(finalSnapshot, outcome.getDiagnostics());
-            case FAILED:
-                return new FailedOutcome(finalSnapshot, outcome.getDiagnostics());
-            case CANCELLED:
-                return new CancelledOutcome(finalSnapshot, outcome.getDiagnostics());
-            case UNCHANGED:
-                return new UnchangedOutcome(finalSnapshot, outcome.getDiagnostics());
-            default:
-                throw new IllegalStateException("Unsupported import outcome kind.");
-        }
-    }
-
-    /**
-     * Classifies the established typed Project outcomes once for import aggregation
-     * and final-snapshot rebinding.
-     *
-     * @param outcome typed source outcome
-     * @return corresponding import aggregation kind
-     */
-    private static ImportOutcomeKind importOutcomeKind(ProjectOutcome outcome) {
-        if (outcome instanceof ChangedOutcome)
-            return ImportOutcomeKind.CHANGED;
-        if (outcome instanceof RejectedOutcome)
-            return ImportOutcomeKind.REJECTED;
-        if (outcome instanceof FailedOutcome)
-            return ImportOutcomeKind.FAILED;
-        if (outcome instanceof CancelledOutcome)
-            return ImportOutcomeKind.CANCELLED;
-        return ImportOutcomeKind.UNCHANGED;
+        return switch (outcome) {
+            case ChangedOutcome _ -> new ChangedOutcome(finalSnapshot, outcome.getDiagnostics());
+            case UnchangedOutcome _ -> new UnchangedOutcome(finalSnapshot, outcome.getDiagnostics());
+            case RejectedOutcome _ -> new RejectedOutcome(finalSnapshot, outcome.getDiagnostics());
+            case FailedOutcome _ -> new FailedOutcome(finalSnapshot, outcome.getDiagnostics());
+            case CancelledOutcome _ -> new CancelledOutcome(finalSnapshot, outcome.getDiagnostics());
+        };
     }
 
     /**
@@ -324,15 +298,20 @@ final class DefaultProjectSession implements ProjectSession {
                 ProjectOutcome sourceOutcome = importSliderPresetSource(source, settings, operation);
                 sourceOutcomes.add(sourceOutcome);
                 diagnostics.addAll(sourceOutcome.getDiagnostics());
-                ImportOutcomeKind outcomeKind = importOutcomeKind(sourceOutcome);
-                rejected |= outcomeKind == ImportOutcomeKind.REJECTED;
-                failed |= outcomeKind == ImportOutcomeKind.FAILED;
-                if (outcomeKind == ImportOutcomeKind.CANCELLED) {
-                    cancelled = true;
-                    while (sourceOutcomes.size() < selectedSources.size())
-                        sourceOutcomes.add(new CancelledOutcome(snapshot));
-                    break;
+                switch (sourceOutcome) {
+                    case ChangedOutcome _, UnchangedOutcome _ -> {
+                        // Aggregate change is tracked by aggregate instance identity after every source completes.
+                    }
+                    case RejectedOutcome _ -> rejected = true;
+                    case FailedOutcome _ -> failed = true;
+                    case CancelledOutcome _ -> {
+                        cancelled = true;
+                        while (sourceOutcomes.size() < selectedSources.size())
+                            sourceOutcomes.add(new CancelledOutcome(snapshot));
+                    }
                 }
+                if (cancelled)
+                    break;
             }
 
             List<ProjectOutcome> finalSourceOutcomes = new ArrayList<>();
@@ -775,16 +754,5 @@ final class DefaultProjectSession implements ProjectSession {
     private RejectedOutcome rejected(String code, SourceLocation location, String message) {
         ProjectDiagnostic diagnostic = new ProjectDiagnostic(code, DiagnosticSeverity.ERROR, location, message);
         return new RejectedOutcome(snapshot, Collections.singletonList(diagnostic));
-    }
-
-    /**
-     * Internal classification for the four public typed Project outcomes.
-     */
-    private enum ImportOutcomeKind {
-        CHANGED,
-        UNCHANGED,
-        REJECTED,
-        FAILED,
-        CANCELLED
     }
 }

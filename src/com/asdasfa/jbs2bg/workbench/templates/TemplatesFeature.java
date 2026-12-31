@@ -667,8 +667,10 @@ public final class TemplatesFeature
      * Distinguishes usable domain outcomes from typed cancellation, failure, and validation rejection.
      */
     private static boolean accepted(ProjectOutcome outcome) {
-        return !(outcome instanceof CancelledOutcome) && !(outcome instanceof FailedOutcome)
-                && !(outcome instanceof RejectedOutcome);
+        return switch (outcome) {
+            case ChangedOutcome _, UnchangedOutcome _ -> true;
+            case RejectedOutcome _, FailedOutcome _, CancelledOutcome _ -> false;
+        };
     }
 
     /**
@@ -684,17 +686,13 @@ public final class TemplatesFeature
      * Classifies the closed Project outcome family for immutable Templates feedback.
      */
     private static OutcomeKind outcomeKind(ProjectOutcome outcome) {
-        if (outcome instanceof ChangedOutcome)
-            return OutcomeKind.CHANGED;
-        if (outcome instanceof UnchangedOutcome)
-            return OutcomeKind.UNCHANGED;
-        if (outcome instanceof RejectedOutcome)
-            return OutcomeKind.REJECTED;
-        if (outcome instanceof FailedOutcome)
-            return OutcomeKind.FAILED;
-        if (outcome instanceof CancelledOutcome)
-            return OutcomeKind.CANCELLED;
-        throw new IllegalStateException("Unsupported Project outcome type: " + outcome.getClass().getName());
+        return switch (outcome) {
+            case ChangedOutcome _ -> OutcomeKind.CHANGED;
+            case UnchangedOutcome _ -> OutcomeKind.UNCHANGED;
+            case RejectedOutcome _ -> OutcomeKind.REJECTED;
+            case FailedOutcome _ -> OutcomeKind.FAILED;
+            case CancelledOutcome _ -> OutcomeKind.CANCELLED;
+        };
     }
 
     /**

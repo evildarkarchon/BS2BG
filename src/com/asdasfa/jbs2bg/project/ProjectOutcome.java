@@ -5,9 +5,10 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Common immutable result of a ProjectSession operation.
+ * Closed common immutable result of a ProjectSession operation.
  */
-public abstract class ProjectOutcome {
+public sealed abstract class ProjectOutcome permits ChangedOutcome, UnchangedOutcome, RejectedOutcome,
+        FailedOutcome, CancelledOutcome {
 
     private final ProjectSnapshot snapshot;
     private final List<ProjectDiagnostic> diagnostics;

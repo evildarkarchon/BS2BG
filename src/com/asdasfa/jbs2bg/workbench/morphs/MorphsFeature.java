@@ -18,6 +18,7 @@ import com.asdasfa.jbs2bg.filtering.NameIdentity;
 import com.asdasfa.jbs2bg.filtering.ProjectIdentities;
 import com.asdasfa.jbs2bg.filtering.SortKey;
 import com.asdasfa.jbs2bg.filtering.VisibleSet;
+import com.asdasfa.jbs2bg.project.CancelledOutcome;
 import com.asdasfa.jbs2bg.project.ChangedOutcome;
 import com.asdasfa.jbs2bg.project.CustomMorphTargetEdits;
 import com.asdasfa.jbs2bg.project.CustomMorphTargetSnapshot;
@@ -705,15 +706,13 @@ public final class MorphsFeature
 
     /** Maps the closed Project outcome family into presentation state. */
     private static OutcomeKind outcomeKind(ProjectOutcome outcome) {
-        if (outcome instanceof ChangedOutcome)
-            return OutcomeKind.CHANGED;
-        if (outcome instanceof UnchangedOutcome)
-            return OutcomeKind.UNCHANGED;
-        if (outcome instanceof RejectedOutcome)
-            return OutcomeKind.REJECTED;
-        if (outcome instanceof FailedOutcome)
-            return OutcomeKind.FAILED;
-        return OutcomeKind.CANCELLED;
+        return switch (outcome) {
+            case ChangedOutcome _ -> OutcomeKind.CHANGED;
+            case UnchangedOutcome _ -> OutcomeKind.UNCHANGED;
+            case RejectedOutcome _ -> OutcomeKind.REJECTED;
+            case FailedOutcome _ -> OutcomeKind.FAILED;
+            case CancelledOutcome _ -> OutcomeKind.CANCELLED;
+        };
     }
 
     /** Closed family of task-oriented Morphs intents. */

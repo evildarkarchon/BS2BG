@@ -10,12 +10,17 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 import org.junit.jupiter.api.Test;
 
 import com.asdasfa.jbs2bg.data.NPC;
 import com.asdasfa.jbs2bg.fx.FxTestToolkit;
+import com.asdasfa.jbs2bg.project.DiagnosticSeverity;
+import com.asdasfa.jbs2bg.project.NpcMorphAssignmentEdits;
+import com.asdasfa.jbs2bg.project.ProjectDiagnostic;
 import com.asdasfa.jbs2bg.project.ProjectSession;
+import com.asdasfa.jbs2bg.project.SourceLocation;
 import com.asdasfa.jbs2bg.testing.ManualExecutor;
 import com.asdasfa.jbs2bg.workbench.AreaLoader;
 import com.asdasfa.jbs2bg.workbench.AreaPanes;
@@ -43,6 +48,7 @@ import javafx.scene.control.ListView;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
+import javafx.scene.control.TextArea;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
@@ -393,6 +399,168 @@ class NpcDatabaseAreaTest extends AreaTest<NpcDatabaseArea> {
             hosted().<Button>node("backToMorphsButton").fire();
 
             assertEquals(List.of("returnToMorphs(Beta01)"), shell.requests().subList(back, shell.requests().size()));
+        });
+    }
+
+    /**
+     * A cancelled single Add reports INFORMATION severity, CANCELLED disposition, truthful wording, and retains
+     * the cancelled entry in the inline promotion details.
+     */
+    @Test
+    void singleAddCancellationPublishesCancelledInformationStatusAndInlineDetails() throws Exception {
+        Path source = temporaryDirectory.resolve("cancel-single-area.txt");
+        Files.writeString(source, "Skyrim.esm | Amber | Amber01 | NordRace | 00012345\n");
+        platform.respondNpcSourcesWith(Optional.of(List.of(source)));
+        ScriptedPromotionSession session = new ScriptedPromotionSession(fixture().newSession());
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session);
+        FxTestToolkit.runOnFxThread(() -> {
+            host(flow);
+            hosted().<Button>node("importNpcSourcesButton").fire();
+            hosted().<TableView<NPC>>node("npcCatalogTable").getSelectionModel().selectFirst();
+            session.cancelApplies();
+
+            hosted().<Button>node("addNpcToProjectButton").fire();
+
+            assertEquals(new WorkbenchFeedback.StatusProjection(WorkbenchFeedback.Severity.INFORMATION,
+                    "Adding Amber was cancelled.", WorkbenchFeedback.Disposition.CANCELLED.displayText()),
+                    shell.feedbackFrame().status());
+            assertTrue(hosted().<HBox>node("npcPromotionInfoBar").isVisible());
+            assertEquals("Information", hosted().<Label>node("npcPromotionInfoBarCue").getText());
+            assertEquals("Adding Amber was cancelled.", hosted().<Label>node("npcPromotionInfoBarMessage").getText());
+            TextArea details = hosted().node("npcPromotionDetails");
+            assertTrue(details.isVisible());
+            assertEquals("Skyrim.esm / Amber01 — CANCELLED", details.getText());
+            assertTrue(session.getSnapshot().getNpcMorphAssignments().isEmpty());
+        });
+    }
+
+    /** Bulk Add All without cancelled rows keeps its established wording, VALIDATION severity, and disposition. */
+    @Test
+    void bulkPromotionKeepsZeroCancelledSummaryVerbatim() throws Exception {
+        Path source = temporaryDirectory.resolve("bulk-zero-cancelled.txt");
+        Files.writeString(source, "Skyrim.esm | Existing | Existing01 | NordRace | 00012345\n"
+                + "Skyrim.esm | Amber | Amber01 | NordRace | 00012346\n");
+        platform.respondNpcSourcesWith(Optional.of(List.of(source)));
+        ScriptedPromotionSession session = new ScriptedPromotionSession(fixture().newSession());
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session);
+        flow.apply(NpcMorphAssignmentEdits.create("Existing", "Skyrim.esm", "Existing01", "NordRace", "12345"));
+        FxTestToolkit.runOnFxThread(() -> {
+            host(flow);
+            hosted().<Button>node("importNpcSourcesButton").fire();
+
+            hosted().<Button>node("addAllNpcsToProjectButton").fire();
+
+            WorkbenchFeedback.ActivityRecord activity = shell.feedbackFrame().activities().getLast();
+            assertEquals("Added 1 NPC Morph Assignments; 1 already in the Project; 0 rejected.", activity.message());
+            assertEquals(WorkbenchFeedback.Severity.VALIDATION, activity.severity());
+            assertEquals(WorkbenchFeedback.Disposition.COMPLETED_WITH_ISSUES, activity.disposition());
+        });
+    }
+
+    /**
+     * Bulk Add All with mixed DUPLICATE and CANCELLED rows reports INFORMATION severity (above VALIDATION),
+     * CANCELLED disposition, appends the cancelled count, and retains cancelled rows in inline details.
+     */
+    @Test
+    void bulkPromotionWithDuplicateAndCancelledReportsInformationAndCancelledDisposition() throws Exception {
+        Path source = temporaryDirectory.resolve("bulk-dup-cancelled.txt");
+        Files.writeString(source, "Skyrim.esm | Existing | Existing01 | NordRace | 00012345\n"
+                + "Skyrim.esm | Amber | Amber01 | NordRace | 00012346\n"
+                + "Skyrim.esm | Stopped | Stopped01 | NordRace | 00012347\n");
+        platform.respondNpcSourcesWith(Optional.of(List.of(source)));
+        ScriptedPromotionSession session = new ScriptedPromotionSession(fixture().newSession());
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session);
+        flow.apply(NpcMorphAssignmentEdits.create("Existing", "Skyrim.esm", "Existing01", "NordRace", "12345"));
+        session.cancelBulkRow("Stopped01");
+        FxTestToolkit.runOnFxThread(() -> {
+            host(flow);
+            hosted().<Button>node("importNpcSourcesButton").fire();
+
+            hosted().<Button>node("addAllNpcsToProjectButton").fire();
+
+            String expectedSummary = "Added 1 NPC Morph Assignments; 1 already in the Project; 0 rejected; 1 cancelled.";
+            WorkbenchFeedback.ActivityRecord activity = shell.feedbackFrame().activities().getLast();
+            assertEquals(expectedSummary, activity.message());
+            assertEquals(WorkbenchFeedback.Severity.INFORMATION, activity.severity());
+            assertEquals(WorkbenchFeedback.Disposition.CANCELLED, activity.disposition());
+            assertEquals("Information", hosted().<Label>node("npcPromotionInfoBarCue").getText());
+            assertEquals(expectedSummary, hosted().<Label>node("npcPromotionInfoBarMessage").getText());
+            TextArea details = hosted().node("npcPromotionDetails");
+            assertTrue(details.isVisible());
+            assertTrue(details.getText().contains("Skyrim.esm / Existing01"));
+            assertTrue(details.getText().contains("Skyrim.esm / Stopped01 — CANCELLED"));
+            assertFalse(details.getText().contains("Amber01"));
+            assertEquals(details.getText().lines().toList(), activity.details().orElseThrow().lines().toList());
+        });
+    }
+
+    /**
+     * Bulk Add All with mixed REJECTED and CANCELLED rows reports WARNING severity (above INFORMATION),
+     * CANCELLED disposition, appends the cancelled count, and retains both entries in inline details.
+     */
+    @Test
+    void bulkPromotionWithRejectedAndCancelledReportsWarningAndCancelledDisposition() throws Exception {
+        Path source = temporaryDirectory.resolve("bulk-rejected-cancelled.txt");
+        Files.writeString(source, "Skyrim.esm | Bad | Bad01 | NordRace | XYZ\n"
+                + "Skyrim.esm | Stopped | Stopped01 | NordRace | 00012347\n");
+        platform.respondNpcSourcesWith(Optional.of(List.of(source)));
+        ScriptedPromotionSession session = new ScriptedPromotionSession(fixture().newSession());
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session);
+        session.cancelBulkRow("Stopped01");
+        FxTestToolkit.runOnFxThread(() -> {
+            host(flow);
+            hosted().<Button>node("importNpcSourcesButton").fire();
+
+            hosted().<Button>node("addAllNpcsToProjectButton").fire();
+
+            String expectedSummary = "Added 0 NPC Morph Assignments; 0 already in the Project; 1 rejected; 1 cancelled.";
+            WorkbenchFeedback.ActivityRecord activity = shell.feedbackFrame().activities().getLast();
+            assertEquals(expectedSummary, activity.message());
+            assertEquals(WorkbenchFeedback.Severity.WARNING, activity.severity());
+            assertEquals(WorkbenchFeedback.Disposition.CANCELLED, activity.disposition());
+            assertEquals("Warning", hosted().<Label>node("npcPromotionInfoBarCue").getText());
+            assertEquals(expectedSummary, hosted().<Label>node("npcPromotionInfoBarMessage").getText());
+            TextArea details = hosted().node("npcPromotionDetails");
+            assertTrue(details.isVisible());
+            assertTrue(details.getText().contains("Skyrim.esm / Bad01"));
+            assertTrue(details.getText().contains("Skyrim.esm / Stopped01 — CANCELLED"));
+        });
+    }
+
+    /**
+     * Bulk Add All with mixed FAILED and CANCELLED rows keeps FAILURE severity highest while preserving
+     * CANCELLED disposition, cancelled count wording, and inline details.
+     */
+    @Test
+    void bulkPromotionWithFailedAndCancelledReportsFailureAndCancelledDisposition() throws Exception {
+        Path source = temporaryDirectory.resolve("bulk-failed-cancelled.txt");
+        Files.writeString(source, "Skyrim.esm | Broken | Broken01 | NordRace | 00012346\n"
+                + "Skyrim.esm | Stopped | Stopped01 | NordRace | 00012347\n");
+        platform.respondNpcSourcesWith(Optional.of(List.of(source)));
+        ScriptedPromotionSession session = new ScriptedPromotionSession(fixture().newSession());
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session);
+        session.failBulkRow("Broken01", new ProjectDiagnostic("TEST_PROMOTION_FAILED", DiagnosticSeverity.ERROR,
+                new SourceLocation(Optional.empty(), Optional.of("npc-promotion"), OptionalInt.empty(),
+                        OptionalInt.empty()),
+                "Promotion failed unexpectedly."));
+        session.cancelBulkRow("Stopped01");
+        FxTestToolkit.runOnFxThread(() -> {
+            host(flow);
+            hosted().<Button>node("importNpcSourcesButton").fire();
+
+            hosted().<Button>node("addAllNpcsToProjectButton").fire();
+
+            String expectedSummary = "Added 0 NPC Morph Assignments; 0 already in the Project; 1 rejected; 1 cancelled.";
+            WorkbenchFeedback.ActivityRecord activity = shell.feedbackFrame().activities().getLast();
+            assertEquals(expectedSummary, activity.message());
+            assertEquals(WorkbenchFeedback.Severity.FAILURE, activity.severity());
+            assertEquals(WorkbenchFeedback.Disposition.CANCELLED, activity.disposition());
+            assertEquals("Failure", hosted().<Label>node("npcPromotionInfoBarCue").getText());
+            assertEquals(expectedSummary, hosted().<Label>node("npcPromotionInfoBarMessage").getText());
+            TextArea details = hosted().node("npcPromotionDetails");
+            assertTrue(details.isVisible());
+            assertTrue(details.getText().contains("Skyrim.esm / Broken01"));
+            assertTrue(details.getText().contains("Skyrim.esm / Stopped01 — CANCELLED"));
         });
     }
 

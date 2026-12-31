@@ -495,9 +495,10 @@ public final class NpcDatabaseArea implements WorkbenchArea {
         boolean issues = report.rejectedCount() > 0 || report.duplicateCount() > 0
                 || report.entries().isEmpty();
         WorkbenchFeedback.Severity severity = promotionSeverity(report);
-        WorkbenchFeedback.Disposition disposition = issues
-                ? WorkbenchFeedback.Disposition.COMPLETED_WITH_ISSUES
-                : WorkbenchFeedback.Disposition.COMPLETED;
+        WorkbenchFeedback.Disposition disposition = report.cancelledCount() > 0
+                ? WorkbenchFeedback.Disposition.CANCELLED
+                : issues ? WorkbenchFeedback.Disposition.COMPLETED_WITH_ISSUES
+                        : WorkbenchFeedback.Disposition.COMPLETED;
         WorkbenchFeedback.Notification notification = new WorkbenchFeedback.Notification(
                 bulk ? "Add All NPCs to Project" : "Add NPC to Project", severity,
                 promotionSummary(report), disposition);
@@ -510,7 +511,7 @@ public final class NpcDatabaseArea implements WorkbenchArea {
         }
     }
 
-    /** Builds a concise outcome summary; the inline details retain every duplicate and rejection. */
+    /** Builds a concise outcome summary; the inline details retain every duplicate, rejection, and cancellation. */
     private static String promotionSummary(NpcDatabaseFeature.PromotionReport report) {
         if (report.entries().isEmpty())
             return report.bulk() ? "No visible NPC Database entries to add."
@@ -523,10 +524,14 @@ public final class NpcDatabaseArea implements WorkbenchArea {
                 case REJECTED, FAILED -> "Could not add " + entry.displayName() + ": "
                         + ProjectDiagnosticFormatter.format(entry.diagnostics());
                 case UNCHANGED -> "No Project change for " + entry.displayName() + ".";
+                case CANCELLED -> "Adding " + entry.displayName() + " was cancelled.";
             };
         }
-        return "Added " + report.addedCount() + " NPC Morph Assignments; " + report.duplicateCount()
-                + " already in the Project; " + report.rejectedCount() + " rejected.";
+        String summary = "Added " + report.addedCount() + " NPC Morph Assignments; " + report.duplicateCount()
+                + " already in the Project; " + report.rejectedCount() + " rejected";
+        return report.cancelledCount() > 0
+                ? summary + "; " + report.cancelledCount() + " cancelled."
+                : summary + ".";
     }
 
     /** Keeps pane, status, and Activity cues aligned for the same promotion outcome. */
@@ -536,6 +541,8 @@ public final class NpcDatabaseArea implements WorkbenchArea {
             return WorkbenchFeedback.Severity.FAILURE;
         if (report.rejectedCount() > 0)
             return WorkbenchFeedback.Severity.WARNING;
+        if (report.cancelledCount() > 0)
+            return WorkbenchFeedback.Severity.INFORMATION;
         return report.duplicateCount() > 0 || report.entries().isEmpty()
                 ? WorkbenchFeedback.Severity.VALIDATION : WorkbenchFeedback.Severity.SUCCESS;
     }
