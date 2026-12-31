@@ -4,6 +4,7 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -703,7 +704,7 @@ class TemplatesFeatureTest {
             if (!failEdits)
                 return delegate.promoteNpcs(sources);
             ProjectOutcome failure = armedFailure();
-            return new NpcPromotionOutcome(failure, java.util.Collections.nCopies(sources.size(), failure));
+            return new NpcPromotionOutcome(failure, Collections.nCopies(sources.size(), failure));
         }
 
         /** Builds the armed environmental failure outcome against the current delegate snapshot. */
