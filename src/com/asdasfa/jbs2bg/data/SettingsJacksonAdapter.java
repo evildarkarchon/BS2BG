@@ -191,7 +191,7 @@ final class SettingsJacksonAdapter {
         } catch (SettingsFormatException exception) {
             throw exception;
         } catch (JacksonException exception) {
-            throw jacksonFailure(exception, source, "/", JacksonJson.bestLocation(exception, null));
+            throw jacksonFailure(exception, source, "/", null);
         }
     }
 
@@ -249,7 +249,7 @@ final class SettingsJacksonAdapter {
                         }
                     }
                 } catch (JacksonException exception) {
-                    throw jacksonFailure(exception, source, path, JacksonJson.bestLocation(exception, parser));
+                    throw jacksonFailure(exception, source, path, parser);
                 }
             }
             for (String required : List.of("Defaults", "Multipliers", "Inverted")) {
@@ -264,18 +264,25 @@ final class SettingsJacksonAdapter {
         } catch (SettingsFormatException exception) {
             throw exception;
         } catch (JacksonException exception) {
-            throw jacksonFailure(exception, source, "/", JacksonJson.bestLocation(exception, parser));
+            throw jacksonFailure(exception, source, "/", parser);
         }
     }
 
     /**
-     * Translates a Jackson syntax or constraint failure to the stable Settings diagnostic vocabulary.
+     * Translates a Jackson syntax or constraint failure to the stable Settings diagnostic vocabulary,
+     * resolving missing exception coordinates from the open parser when available.
+     *
+     * @param exception Jackson syntax or stream-constraint failure
+     * @param source    Settings source path
+     * @param path      escaped diagnostic path for the failure
+     * @param parser    open parser for missing-location fallback, or {@code null} outside its lifetime
      */
     private static SettingsFormatException jacksonFailure(JacksonException exception, Path source, String path,
-                                                          TokenStreamLocation location) {
+                                                          JsonParser parser) {
         String code = JacksonJson.isConstraintFailure(exception)
                 ? "SETTINGS_RESOURCE_LIMIT" : "SETTINGS_JSON_MALFORMED";
-        return failure(code, source, path, location, exception.getOriginalMessage());
+        return failure(code, source, path, JacksonJson.bestLocation(exception, parser),
+                exception.getOriginalMessage());
     }
 
     /**
@@ -331,7 +338,9 @@ final class SettingsJacksonAdapter {
             try {
                 destination.put(name, finiteFloat(parser, parser.nextToken(), source, memberPath));
             } catch (JacksonException exception) {
-                throw jacksonFailure(exception, source, memberPath, JacksonJson.bestLocation(exception, parser));
+                if (JacksonJson.isConstraintFailure(exception))
+                    throw jacksonFailure(exception, source, memberPath, parser);
+                throw exception;
             }
         }
     }
@@ -368,21 +377,23 @@ final class SettingsJacksonAdapter {
     }
 
     /**
-     * Advances to the next member or closing brace of an object, attributing lookahead scalar failures
-     * (such as overlong numeric lexemes scanned during {@link JsonParser#nextToken()}) to that member.
+     * Advances to the next member or closing brace of an object, attributing lookahead stream-constraint
+     * failures (such as overlong numeric lexemes scanned during {@link JsonParser#nextToken()}) to that
+     * member while letting malformed-syntax failures propagate to the enclosing section catch.
      */
     private static JsonToken nextObjectToken(JsonParser parser, Path source, String ownerPath) {
         try {
             return parser.nextToken();
         } catch (JacksonException exception) {
-            throw jacksonFailure(exception, source, memberFailurePath(ownerPath, parser),
-                    JacksonJson.bestLocation(exception, parser));
+            if (JacksonJson.isConstraintFailure(exception))
+                throw jacksonFailure(exception, source, memberFailurePath(ownerPath, parser), parser);
+            throw exception;
         }
     }
 
     /**
      * Resolves the member path when Jackson already updated the current token to {@link JsonToken#PROPERTY_NAME}
-     * before failing while scanning the member's colon or lookahead value.
+     * before hitting a stream constraint while scanning the member's lookahead value.
      */
     private static String memberFailurePath(String ownerPath, JsonParser parser) {
         if (parser.currentToken() == JsonToken.PROPERTY_NAME) {

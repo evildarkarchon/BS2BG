@@ -157,8 +157,7 @@ final class ProjectJacksonAdapter {
         } catch (ProjectFormatException exception) {
             throw exception;
         } catch (JacksonException exception) {
-            throw jacksonFailure(exception, normalizedSource.toString(), "/",
-                    JacksonJson.bestLocation(exception, null));
+            throw jacksonFailure(exception, normalizedSource.toString(), "/", null);
         }
         operation.report(ProjectOperationProgress.indeterminate("Validating Project"));
         operation.checkCancellation();
@@ -212,8 +211,7 @@ final class ProjectJacksonAdapter {
         try {
             return readDocument(reader);
         } catch (JacksonException exception) {
-            throw jacksonFailure(exception, source, reader.failurePath(),
-                    JacksonJson.bestLocation(exception, parser));
+            throw jacksonFailure(exception, source, reader.failurePath(), parser);
         }
     }
 
@@ -900,14 +898,21 @@ final class ProjectJacksonAdapter {
     }
 
     /**
-     * Translates a Jackson syntax or constraint failure into the stable Project diagnostic vocabulary.
+     * Translates a Jackson syntax or constraint failure into the stable Project diagnostic vocabulary,
+     * resolving missing exception coordinates from the open parser when available.
+     *
+     * @param exception Jackson syntax or stream-constraint failure
+     * @param source    normalized source description
+     * @param path      escaped diagnostic path for the failure
+     * @param parser    open parser for missing-location fallback, or {@code null} outside its lifetime
      */
     private static ProjectFormatException jacksonFailure(JacksonException exception, String source, String path,
-                                                         TokenStreamLocation location) {
+                                                         JsonParser parser) {
         String code = JacksonJson.isConstraintFailure(exception)
                 ? ProjectDiagnosticCodes.PROJECT_JSON_RESOURCE_LIMIT
                 : ProjectDiagnosticCodes.PROJECT_JSON_MALFORMED;
-        return failure(code, source, path, location, exception.getOriginalMessage());
+        return failure(code, source, path, JacksonJson.bestLocation(exception, parser),
+                exception.getOriginalMessage());
     }
 
     /**

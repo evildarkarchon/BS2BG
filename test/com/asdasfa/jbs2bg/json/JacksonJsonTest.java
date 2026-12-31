@@ -47,6 +47,20 @@ final class JacksonJsonTest {
     }
 
     /**
+     * Reads the owned maximum JSON nesting depth from the permanent Project resource-limit oracle.
+     */
+    private static int maximumNestingDepth() throws IOException {
+        return Integer.parseInt(loadProjectResourceLimits().getProperty("maximumNestingDepth"));
+    }
+
+    /**
+     * Builds a UTF-8 JSON payload consisting of {@code depth} nested empty arrays.
+     */
+    private static byte[] nestedArrayPayload(int depth) {
+        return ("[".repeat(depth) + "]".repeat(depth)).getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
      * Drains every token from the supplied UTF-8 input using the Project reader factory.
      */
     private static void drainProjectInput(byte[] utf8) {
@@ -102,15 +116,11 @@ final class JacksonJsonTest {
      */
     @Test
     void projectReaderFactoryRejectsNestingBeyondOwnedDepthLimit() throws IOException {
-        int maximumNestingDepth = Integer.parseInt(
-                loadProjectResourceLimits().getProperty("maximumNestingDepth"));
-        byte[] atLimit = ("[".repeat(maximumNestingDepth) + "]".repeat(maximumNestingDepth))
-                .getBytes(StandardCharsets.UTF_8);
-        byte[] beyondLimit = ("[".repeat(maximumNestingDepth + 1) + "]".repeat(maximumNestingDepth + 1))
-                .getBytes(StandardCharsets.UTF_8);
+        int maximumNestingDepth = maximumNestingDepth();
 
-        assertDoesNotThrow(() -> drainProjectInput(atLimit));
-        assertThrows(StreamConstraintsException.class, () -> drainProjectInput(beyondLimit));
+        assertDoesNotThrow(() -> drainProjectInput(nestedArrayPayload(maximumNestingDepth)));
+        assertThrows(StreamConstraintsException.class,
+                () -> drainProjectInput(nestedArrayPayload(maximumNestingDepth + 1)));
     }
 
     /**
@@ -166,8 +176,8 @@ final class JacksonJsonTest {
      * Constraint classification matches only real {@link StreamConstraintsException} failures and handles null safely.
      */
     @Test
-    void isConstraintFailureDistinguishesStreamConstraintsFromSyntaxAndNull() {
-        byte[] deepInput = ("[".repeat(65) + "]".repeat(65)).getBytes(StandardCharsets.UTF_8);
+    void isConstraintFailureDistinguishesStreamConstraintsFromSyntaxAndNull() throws IOException {
+        byte[] deepInput = nestedArrayPayload(maximumNestingDepth() + 1);
         StreamConstraintsException constraintFailure = assertThrows(
                 StreamConstraintsException.class, () -> drainProjectInput(deepInput));
         JacksonException syntaxFailure = assertThrows(
@@ -183,7 +193,7 @@ final class JacksonJsonTest {
      * stream-constraint failures, and safely returns null when no parser is available.
      */
     @Test
-    void bestLocationPrefersExceptionCoordinateFallsBackToOpenParserAndHandlesNullParser() {
+    void bestLocationPrefersExceptionCoordinateFallsBackToOpenParserAndHandlesNullParser() throws IOException {
         JacksonException syntaxFailure = assertThrows(
                 JacksonException.class, () -> drainProjectInput("\n  {bad".getBytes(StandardCharsets.UTF_8)));
         TokenStreamLocation exceptionLocation = syntaxFailure.getLocation();
@@ -196,7 +206,7 @@ final class JacksonJsonTest {
             assertSame(exceptionLocation, JacksonJson.bestLocation(syntaxFailure, otherParser));
         }
 
-        byte[] deepInput = ("[".repeat(65) + "]".repeat(65)).getBytes(StandardCharsets.UTF_8);
+        byte[] deepInput = nestedArrayPayload(maximumNestingDepth() + 1);
         StreamConstraintsException constraintFailure = null;
         TokenStreamLocation fallbackLocation = null;
         try (JsonParser parser = JacksonJson.projectReaderFactory()
