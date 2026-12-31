@@ -25,6 +25,7 @@ import org.junit.jupiter.api.io.TempDir;
 import com.asdasfa.jbs2bg.project.ProjectSession;
 import com.asdasfa.jbs2bg.project.SliderPresetEdits;
 import com.asdasfa.jbs2bg.storage.DirectoryTransactionLock;
+import com.asdasfa.jbs2bg.storage.PublicationHooks;
 import com.asdasfa.jbs2bg.storage.TransactionalDirectoryPublisher;
 
 /**
@@ -89,22 +90,24 @@ public final class OutputArtifactPublisherTest {
                 () -> OutputArtifactPublisher.publishAll(targetDirectory, null));
         assertThrows(NullPointerException.class,
                 () -> OutputArtifactPublisher.publishAll(targetDirectory, withNullElement));
+        assertThrows(NullPointerException.class,
+                () -> OutputArtifactPublisher.publishAll(targetDirectory, List.of(), null));
 
         AtomicInteger cancellationChecks = new AtomicInteger();
         OutputArtifactPublisher.publishAll(targetDirectory, List.of(),
-                new OutputArtifactPublisher.PublicationContext() {
+                new PublicationHooks() {
                     @Override
                     public void checkCancellation() {
                         cancellationChecks.incrementAndGet();
                     }
 
                     @Override
-                    public void beginStaging(long totalArtifacts) {
+                    public void beginStaging(long totalFiles) {
                         throw new AssertionError("empty batch reached staging");
                     }
 
                     @Override
-                    public void reportStaged(long completedArtifacts, long totalArtifacts) {
+                    public void reportStaged(long completedFiles, long totalFiles) {
                         throw new AssertionError("empty batch reported progress");
                     }
 
@@ -206,7 +209,7 @@ public final class OutputArtifactPublisherTest {
     void postCommitLockCloseFailureRetainsSuccessfulPublication(@TempDir Path targetDirectory) throws Exception {
         OutputArtifactPublisher.publishAll(targetDirectory,
                 List.of(new TestArtifact("templates.ini", "published")),
-                OutputArtifactPublisher.PublicationContext.nonCancellable(),
+                PublicationHooks.nonCancellable(),
                 lock -> {
                     lock.close();
                     throw new IOException("injected lock-close failure");
@@ -234,7 +237,7 @@ public final class OutputArtifactPublisherTest {
 
         assertThrows(CancellationException.class, () -> OutputArtifactPublisher.publishAll(targetDirectory,
                 List.of(new CountingArtifact("unrelated.txt", "must-not-stage", byteReads)),
-                new OutputArtifactPublisher.PublicationContext() {
+                new PublicationHooks() {
                     @Override
                     public void checkCancellation() {
                         cancellationChecks.incrementAndGet();
@@ -242,12 +245,12 @@ public final class OutputArtifactPublisherTest {
                     }
 
                     @Override
-                    public void beginStaging(long totalArtifacts) {
+                    public void beginStaging(long totalFiles) {
                         throw new AssertionError("cancelled publication reached staging");
                     }
 
                     @Override
-                    public void reportStaged(long completedArtifacts, long totalArtifacts) {
+                    public void reportStaged(long completedFiles, long totalFiles) {
                         throw new AssertionError("cancelled publication reported progress");
                     }
 
@@ -279,20 +282,20 @@ public final class OutputArtifactPublisherTest {
         AtomicInteger staged = new AtomicInteger();
 
         assertThrows(CancellationException.class, () -> OutputArtifactPublisher.publishAll(targetDirectory,
-                output.getArtifacts(), new OutputArtifactPublisher.PublicationContext() {
+                output.getArtifacts(), new PublicationHooks() {
                     @Override
                     public void checkCancellation() {
                         // This test lets all cancellable preflight and staging work finish.
                     }
 
                     @Override
-                    public void beginStaging(long totalArtifacts) {
-                        assertEquals(output.getArtifacts().size(), totalArtifacts);
+                    public void beginStaging(long totalFiles) {
+                        assertEquals(output.getArtifacts().size(), totalFiles);
                     }
 
                     @Override
-                    public void reportStaged(long completedArtifacts, long totalArtifacts) {
-                        staged.set(Math.toIntExact(completedArtifacts));
+                    public void reportStaged(long completedFiles, long totalFiles) {
+                        staged.set(Math.toIntExact(completedFiles));
                     }
 
                     @Override
@@ -358,7 +361,7 @@ public final class OutputArtifactPublisherTest {
             CancellationException cancelled = assertThrows(CancellationException.class,
                     () -> OutputArtifactPublisher.publishAll(targetDirectory,
                             List.of(new CountingArtifact("templates.ini", "replacement", byteReads)),
-                            new OutputArtifactPublisher.PublicationContext() {
+                            new PublicationHooks() {
                                 @Override
                                 public void checkCancellation() {
                                     if (polls.incrementAndGet() >= 3)
@@ -366,12 +369,12 @@ public final class OutputArtifactPublisherTest {
                                 }
 
                                 @Override
-                                public void beginStaging(long totalArtifacts) {
+                                public void beginStaging(long totalFiles) {
                                     throw new AssertionError("cancelled lock wait reached staging");
                                 }
 
                                 @Override
-                                public void reportStaged(long completedArtifacts, long totalArtifacts) {
+                                public void reportStaged(long completedFiles, long totalFiles) {
                                     throw new AssertionError("cancelled lock wait reported progress");
                                 }
 

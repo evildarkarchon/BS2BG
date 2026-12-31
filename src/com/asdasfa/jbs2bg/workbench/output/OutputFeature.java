@@ -15,6 +15,7 @@ import com.asdasfa.jbs2bg.presentation.OutputArtifactPublisher;
 import com.asdasfa.jbs2bg.presentation.ProjectGeneratedOutput;
 import com.asdasfa.jbs2bg.presentation.ProjectOutputFormatter;
 import com.asdasfa.jbs2bg.project.ProjectSnapshot;
+import com.asdasfa.jbs2bg.storage.PublicationHooks;
 import com.asdasfa.jbs2bg.workbench.WorkbenchProjectFlow;
 import com.asdasfa.jbs2bg.workbench.jobs.JobCoordinator;
 
@@ -366,22 +367,22 @@ public final class OutputFeature {
             context.report(JobCoordinator.Progress.indeterminate("Preflighting Output destinations", true));
             try {
                 OutputArtifactPublisher.publishAll(capture.targetDirectory(), capture.artifacts(),
-                        new OutputArtifactPublisher.PublicationContext() {
+                        new PublicationHooks() {
                             @Override
                             public void checkCancellation() {
                                 context.checkCancellation();
                             }
 
                             @Override
-                            public void beginStaging(long totalArtifacts) {
+                            public void beginStaging(long totalFiles) {
                                 context.report(JobCoordinator.Progress.determinate("Staging Output artifacts",
-                                        0L, totalArtifacts));
+                                        0L, totalFiles));
                             }
 
                             @Override
-                            public void reportStaged(long completedArtifacts, long totalArtifacts) {
+                            public void reportStaged(long completedFiles, long totalFiles) {
                                 context.report(JobCoordinator.Progress.determinate("Staging Output artifacts",
-                                        completedArtifacts, totalArtifacts));
+                                        completedFiles, totalFiles));
                             }
 
                             @Override
