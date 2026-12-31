@@ -104,7 +104,7 @@ class ProjectSessionImportTest {
      */
     @Test
     void importBeforeActiveProjectRejectsEverySourceWithoutPublishing() {
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         ProjectSnapshot before = session.getSnapshot();
         List<Path> sources = Arrays.asList(tempDirectory.resolve("first.xml"),
                 tempDirectory.resolve("second.xml"));
@@ -140,7 +140,7 @@ class ProjectSessionImportTest {
                 + "<Preset name=\"Alpha.Shape\">"
                 + "<SetSlider name=\"Arms\" size=\"big\" value=\"90\"/>"
                 + "</Preset></SliderPresets>");
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
 
         SliderPresetImportOutcome outcome = session.importSliderPresets(Arrays.asList(zulu, alpha));
@@ -185,7 +185,7 @@ class ProjectSessionImportTest {
                 "<SliderPresets><Preset name=\"Must Not Commit\"/></SliderPresets>");
         Path third = writeXml("third.xml",
                 "<SliderPresets><Preset name=\"Also Unprocessed\"/></SliderPresets>");
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         ProjectSnapshot clean = session.newProject().getSnapshot();
         ProjectOperationContext context = new ProjectOperationContext() {
             private boolean cancel;
@@ -267,7 +267,7 @@ class ProjectSessionImportTest {
     @Test
     void oversizedBodySlideSourceIsRejectedBeforeDomConstruction() throws Exception {
         Path source = writePaddedXml("oversized.xml", 8 * 1024 * 1024 + 1);
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         ProjectSnapshot before = session.newProject().getSnapshot();
 
         SliderPresetImportOutcome outcome = session.importSliderPresets(List.of(source));
@@ -340,7 +340,7 @@ class ProjectSessionImportTest {
                 + "<SetSlider name=\"Waist\" size=\"small\" value=\"10\"/>"
                 + "</Preset></SliderPresets>");
         Path missing = tempDirectory.resolve("missing.xml");
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
 
         SliderPresetImportOutcome outcome = session.importSliderPresets(Arrays.asList(malformed, valid, missing));
@@ -377,7 +377,7 @@ class ProjectSessionImportTest {
         Path wrongRoot = writeXml("wrong-root.xml", "<NotSliderPresets/>");
         Path blankName = writeXml("blank-name.xml",
                 "<SliderPresets><Preset name=\"...\"/></SliderPresets>");
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         ProjectSnapshot clean = session.newProject().getSnapshot();
 
         SliderPresetImportOutcome outcome = session.importSliderPresets(Arrays.asList(wrongRoot, blankName));
@@ -412,7 +412,7 @@ class ProjectSessionImportTest {
                 + "<SetSlider name=\"Arms\" size=\"big\" value=\"not-an-integer\"/>"
                 + "</Preset>"
                 + "</SliderPresets>");
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         ProjectSnapshot clean = session.newProject().getSnapshot();
 
         SliderPresetImportOutcome outcome = session.importSliderPresets(Arrays.asList(source));
@@ -436,7 +436,7 @@ class ProjectSessionImportTest {
      */
     @Test
     void missingSizeMeansBigWhileUnsupportedExplicitSizeRejectsTheSource() throws Exception {
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
         Path missingSize = writeXml("missing-size.xml", "<SliderPresets>"
                 + "<Preset name=\"Legacy Missing Size\">"
@@ -473,7 +473,7 @@ class ProjectSessionImportTest {
                 + "</Preset></SliderPresets>";
         Path duplicate = writeXml("duplicate.xml", xml);
         Path empty = writeXml("empty.xml", "<SliderPresets/>");
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
         session.importSliderPresets(Arrays.asList(duplicate));
         session.saveAs(tempDirectory.resolve("clean.jbs2bg"));
@@ -501,7 +501,7 @@ class ProjectSessionImportTest {
      */
     @Test
     void reimportUpdatesChoicesWithoutBreakingProjectRelationships() throws Exception {
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
         session.apply(SliderPresetEdits.create("Alpha"));
         session.apply(SliderPresetEdits.setUunp("Alpha", true));
@@ -548,7 +548,7 @@ class ProjectSessionImportTest {
                 "<SliderPresets><Preset name=\"Alpha\"/></SliderPresets>");
         Path beta = writeXml("concurrent-beta.xml",
                 "<SliderPresets><Preset name=\"beta\"/></SliderPresets>");
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
         ExecutorService executor = Executors.newFixedThreadPool(2);
         CountDownLatch start = new CountDownLatch(1);
@@ -593,7 +593,7 @@ class ProjectSessionImportTest {
                         return Boolean.valueOf(proxy == arguments[0]);
                     throw new AssertionError("Unexpected Path method: " + method.getName());
                 });
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
 
         SliderPresetImportOutcome outcome = session.importSliderPresets(Collections.singletonList(source));

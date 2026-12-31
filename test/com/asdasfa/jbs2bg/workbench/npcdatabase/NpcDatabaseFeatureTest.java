@@ -29,7 +29,7 @@ import com.asdasfa.jbs2bg.filtering.ProjectIdentities;
 import com.asdasfa.jbs2bg.filtering.SortKey;
 import com.asdasfa.jbs2bg.project.NpcMorphAssignmentIdentity;
 import com.asdasfa.jbs2bg.project.NpcMorphAssignmentSnapshot;
-import com.asdasfa.jbs2bg.project.ProjectSessions;
+import com.asdasfa.jbs2bg.project.ProjectSession;
 import com.asdasfa.jbs2bg.testing.JavaFxFreeTypeGraph;
 import com.asdasfa.jbs2bg.workbench.MonotonicClock;
 import com.asdasfa.jbs2bg.workbench.WorkbenchFeature;
@@ -51,7 +51,7 @@ class NpcDatabaseFeatureTest {
     /** Creates a catalog over an empty Project with the given type-ahead clock. */
     private static NpcDatabaseFeature feature(Clock clock) {
         return new NpcDatabaseFeature(new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(emptySettings())), clock);
+                ProjectSession.create(emptySettings())), clock);
     }
 
     /** Removing a source reveals a later duplicate without changing its import position. */
@@ -296,7 +296,7 @@ class NpcDatabaseFeatureTest {
         Files.writeString(source, "Master.esm | Amber | First | NordRace | 00000A\n"
                 + "Master.esm | Beta | Second | NordRace | 00000B\n");
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview",
-                ProjectSessions.create(emptySettings()));
+                ProjectSession.create(emptySettings()));
         NpcDatabaseFeature feature = new NpcDatabaseFeature(flow, Clock.fixed(START, ZoneOffset.UTC));
 
         NpcDatabaseFeature.Update emptySingle = feature.dispatch(new NpcDatabaseFeature.AddSelected());

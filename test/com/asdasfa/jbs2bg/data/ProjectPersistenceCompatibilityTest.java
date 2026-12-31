@@ -25,7 +25,6 @@ import com.asdasfa.jbs2bg.project.CustomMorphTargetSnapshot;
 import com.asdasfa.jbs2bg.project.NpcMorphAssignmentSnapshot;
 import com.asdasfa.jbs2bg.project.ProjectOutcome;
 import com.asdasfa.jbs2bg.project.ProjectSession;
-import com.asdasfa.jbs2bg.project.ProjectSessions;
 import com.asdasfa.jbs2bg.project.ProjectSnapshot;
 import com.asdasfa.jbs2bg.project.SliderChoiceSnapshot;
 import com.asdasfa.jbs2bg.project.SliderPresetSnapshot;
@@ -159,7 +158,7 @@ class ProjectPersistenceCompatibilityTest {
     @Test
     void projectSessionReadWriteReadIsSemanticallyStable() throws Exception {
         Path source = fixtureFile(SEMANTICS_FIXTURE).toPath();
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         ProjectSnapshot opened = session.open(source).getSnapshot();
         Path savedProject = tempDirectory.resolve("project-session-semantic-round-trip.jbs2bg");
 
@@ -167,7 +166,7 @@ class ProjectPersistenceCompatibilityTest {
 
         assertFalse(saved.getSnapshot().isDirty());
         assertEquals(savedProject.toAbsolutePath().normalize(), saved.getSnapshot().getFileIdentity().get());
-        ProjectSnapshot reopened = ProjectSessions.create(settings::snapshot).open(savedProject).getSnapshot();
+        ProjectSnapshot reopened = ProjectSession.create(settings::snapshot).open(savedProject).getSnapshot();
         assertProjectSnapshotSemantics(opened, reopened);
     }
 
@@ -190,14 +189,14 @@ class ProjectPersistenceCompatibilityTest {
     })
     void projectSessionRoundTripsThePermanentWritableCorpus(String fixtureName) throws Exception {
         Path source = fixtureFile("json-oracles/project/" + fixtureName).toPath();
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         ProjectSnapshot opened = session.open(source).getSnapshot();
         Path savedProject = tempDirectory.resolve(fixtureName);
 
         ProjectOutcome saved = session.saveAs(savedProject);
 
         assertFalse(saved.getSnapshot().isDirty());
-        ProjectSnapshot reopened = ProjectSessions.create(settings::snapshot).open(savedProject).getSnapshot();
+        ProjectSnapshot reopened = ProjectSession.create(settings::snapshot).open(savedProject).getSnapshot();
         assertProjectSnapshotSemantics(opened, reopened);
     }
 
@@ -209,7 +208,7 @@ class ProjectPersistenceCompatibilityTest {
      */
     @Test
     void projectSessionPreservesAllDefaultMissingSliderOmission() throws Exception {
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.open(fixtureFile(ALL_DEFAULTS_FIXTURE).toPath());
         Path savedProject = tempDirectory.resolve("project-session-all-defaults.jbs2bg");
 
@@ -217,7 +216,7 @@ class ProjectPersistenceCompatibilityTest {
 
         String savedText = Files.readString(savedProject);
         assertTrue(savedText.contains("\"SetSliders\":[]"));
-        ProjectSnapshot reopened = ProjectSessions.create(settings::snapshot).open(savedProject).getSnapshot();
+        ProjectSnapshot reopened = ProjectSession.create(settings::snapshot).open(savedProject).getSnapshot();
         SliderChoiceSnapshot breasts = findChoice(findPreset(reopened, "All Defaults"), "Breasts");
         assertTrue(breasts.isMissingDefault());
         assertTrue(breasts.isEnabled());
@@ -243,7 +242,7 @@ class ProjectPersistenceCompatibilityTest {
                 + "\"valueBig\":null,\"pctMin\":100,\"pctMax\":100}]}},"
                 + "\"CustomMorphTargets\":{},\"MorphedNPCs\":{}}")
                 .getBytes(StandardCharsets.UTF_8));
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         SliderChoiceSnapshot opened = findChoice(findPreset(session.open(source).getSnapshot(), "Explicit Nulls"),
                 "Waist");
         Path savedProject = tempDirectory.resolve("explicit-null-values-saved.jbs2bg");
@@ -254,7 +253,7 @@ class ProjectPersistenceCompatibilityTest {
         String savedText = Files.readString(savedProject);
         assertTrue(savedText.contains("\"valueSmall\":null"));
         assertTrue(savedText.contains("\"valueBig\":null"));
-        ProjectSnapshot reopened = ProjectSessions.create(settings::snapshot).open(savedProject).getSnapshot();
+        ProjectSnapshot reopened = ProjectSession.create(settings::snapshot).open(savedProject).getSnapshot();
         assertFalse(findChoice(findPreset(reopened, "Explicit Nulls"), "Waist").isMissingDefault());
     }
 

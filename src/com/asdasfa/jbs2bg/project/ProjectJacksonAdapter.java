@@ -618,7 +618,7 @@ final class ProjectJacksonAdapter {
             generator.writeStartArray();
             int persistedIndex = 0;
             for (SliderChoiceSnapshot choice : preset.getSliderChoices()) {
-                if (!isOmittedMissingDefault(choice)) {
+                if (!choice.isOmittedFromProjectFile()) {
                     writeSliderChoice(generator, choice, presetPath + "/SetSliders/" + persistedIndex);
                     persistedIndex++;
                 }
@@ -651,14 +651,6 @@ final class ProjectJacksonAdapter {
         generator.writeNumberProperty("pctMin", choice.getPercentageMinimum());
         generator.writeNumberProperty("pctMax", choice.getPercentageMaximum());
         generator.writeEndObject();
-    }
-
-    /**
-     * Reports whether a synthesized default still has the intentionally omitted persisted state.
-     */
-    private static boolean isOmittedMissingDefault(SliderChoiceSnapshot choice) {
-        return choice.isMissingDefault() && choice.isEnabled()
-                && choice.getPercentageMinimum() == 100 && choice.getPercentageMaximum() == 100;
     }
 
     /**

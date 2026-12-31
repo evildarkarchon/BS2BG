@@ -123,6 +123,16 @@ public final class SliderChoiceSnapshot {
     }
 
     /**
+     * Reports whether canonical Project persistence omits this choice because it is still an
+     * unchanged synthesized default ({@code missingDefault}, enabled, and 100..100).
+     *
+     * @return true when canonical {@code .jbs2bg} persistence omits this choice
+     */
+    public boolean isOmittedFromProjectFile() {
+        return missingDefault && enabled && percentageMinimum == 100 && percentageMaximum == 100;
+    }
+
+    /**
      * Returns a copy with the requested participation state while preserving every
      * stored, effective, percentage, and synthesized-default value.
      *

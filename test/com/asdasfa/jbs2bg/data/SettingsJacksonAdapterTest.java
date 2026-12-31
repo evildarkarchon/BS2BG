@@ -25,7 +25,6 @@ import com.asdasfa.jbs2bg.presentation.ProjectOutputFormatter;
 import com.asdasfa.jbs2bg.project.ChangedOutcome;
 import com.asdasfa.jbs2bg.project.ProjectOutcome;
 import com.asdasfa.jbs2bg.project.ProjectSession;
-import com.asdasfa.jbs2bg.project.ProjectSessions;
 import com.asdasfa.jbs2bg.storage.DirectoryTransactionLock;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -340,7 +339,7 @@ final class SettingsJacksonAdapterTest {
         Files.copy(fixture("standard.json"), directory.resolve("settings.json"));
         Files.copy(fixture("uunp.json"), directory.resolve("settings_UUNP.json"));
         assertTrue(store.reload().isSuccessful());
-        ProjectSession session = ProjectSessions.create(store::snapshot);
+        ProjectSession session = ProjectSession.create(store::snapshot);
 
         ProjectOutcome opened = session.open(Path.of("test-resources", "projects",
                 "legacy-project-semantics.jbs2bg"));
@@ -378,7 +377,7 @@ final class SettingsJacksonAdapterTest {
         assertTrue(persisted.isSuccessful());
         assertTrue(persisted.getDiagnostics().isEmpty());
         assertEquals(2f, store.snapshot().standard().multiplier("Waist"));
-        ProjectSession session = ProjectSessions.create(store::snapshot);
+        ProjectSession session = ProjectSession.create(store::snapshot);
         ProjectOutcome opened = session.open(Path.of("test-resources", "projects",
                 "legacy-project-semantics.jbs2bg"));
         assertEquals("CBBE Curvy=Waist@1.48:0.52, Ångström/形@0.0",

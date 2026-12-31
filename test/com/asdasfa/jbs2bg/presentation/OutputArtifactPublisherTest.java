@@ -23,7 +23,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.asdasfa.jbs2bg.project.ProjectSession;
-import com.asdasfa.jbs2bg.project.ProjectSessions;
 import com.asdasfa.jbs2bg.project.SliderPresetEdits;
 import com.asdasfa.jbs2bg.storage.DirectoryTransactionLock;
 import com.asdasfa.jbs2bg.storage.TransactionalDirectoryPublisher;
@@ -409,7 +408,7 @@ public final class OutputArtifactPublisherTest {
 
     /** Generates one accepted output value with the requested canonical Slider Preset order. */
     private static ProjectGeneratedOutput generatedOutput(String... names) {
-        ProjectSession session = ProjectSessions.create(emptySettings());
+        ProjectSession session = ProjectSession.create(emptySettings());
         session.newProject();
         for (String name : names)
             session.apply(SliderPresetEdits.create(name));

@@ -26,7 +26,6 @@ import com.asdasfa.jbs2bg.project.CustomMorphTargetEdits;
 import com.asdasfa.jbs2bg.project.NpcMorphAssignmentEdits;
 import com.asdasfa.jbs2bg.project.NpcMorphAssignmentSnapshot;
 import com.asdasfa.jbs2bg.project.ProjectSession;
-import com.asdasfa.jbs2bg.project.ProjectSessions;
 import com.asdasfa.jbs2bg.project.ProjectSnapshot;
 import com.asdasfa.jbs2bg.project.ProjectLifecycleStatus;
 import com.asdasfa.jbs2bg.project.SliderChoiceSnapshot;
@@ -56,7 +55,7 @@ class ProjectOutputFormatterTest {
      * Builds canonical Project state through the external session seam used by presentation.
      */
     private static ProjectSession populatedSession() {
-        ProjectSession session = ProjectSessions.create(emptySettings());
+        ProjectSession session = ProjectSession.create(emptySettings());
         session.newProject();
         session.apply(SliderPresetEdits.create("Zulu"));
         session.apply(SliderPresetEdits.create("Alpha"));
@@ -138,7 +137,7 @@ class ProjectOutputFormatterTest {
      */
     @Test
     void omitsDisabledAndRedundantNonInvertedSliders() {
-        ProjectSession session = ProjectSessions.create(emptySettings());
+        ProjectSession session = ProjectSession.create(emptySettings());
         session.newProject();
         session.apply(SliderPresetEdits.create("Preset"));
         session.apply(SliderPresetEdits.setSliderChoice("Preset",
@@ -165,7 +164,7 @@ class ProjectOutputFormatterTest {
     void omitsRedundantInvertedSlidersAtTheirLegacyNeutralEndpoint() {
         Settings settings = SettingsTestSupport.installStandardOutput(temporaryDirectory, Collections.emptyMap(),
                 List.of("Inverted"));
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
         session.apply(SliderPresetEdits.create("Preset"));
         SliderChoiceSnapshot inverted = choice("Inverted", true, 100, 100, 100, 100);
@@ -189,7 +188,7 @@ class ProjectOutputFormatterTest {
         Settings settings = SettingsTestSupport.installStandardOutput(temporaryDirectory, Map.of("Inverted",
                 Float.valueOf(2f)), List.of("Inverted"));
         SliderChoiceSnapshot inverted = choice("Inverted", true, 20, 80, 25, 75);
-        ProjectSession session = ProjectSessions.create(settings::snapshot);
+        ProjectSession session = ProjectSession.create(settings::snapshot);
         session.newProject();
         session.apply(SliderPresetEdits.create("Preset"));
         session.apply(SliderPresetEdits.setSliderChoice("Preset", inverted));
@@ -206,7 +205,7 @@ class ProjectOutputFormatterTest {
      */
     @Test
     void groupsBosHighValuesBeforeLowValues() {
-        ProjectSession session = ProjectSessions.create(emptySettings());
+        ProjectSession session = ProjectSession.create(emptySettings());
         session.newProject();
         session.apply(SliderPresetEdits.create("Preset"));
         session.apply(SliderPresetEdits.setSliderChoice("Preset",

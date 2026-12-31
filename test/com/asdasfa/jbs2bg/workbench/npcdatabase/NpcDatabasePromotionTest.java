@@ -24,7 +24,6 @@ import com.asdasfa.jbs2bg.project.NpcMorphAssignmentEdits;
 import com.asdasfa.jbs2bg.project.ProjectDiagnostic;
 import com.asdasfa.jbs2bg.project.ProjectDiagnosticCodes;
 import com.asdasfa.jbs2bg.project.ProjectSession;
-import com.asdasfa.jbs2bg.project.ProjectSessions;
 import com.asdasfa.jbs2bg.project.SliderPresetEdits;
 import com.asdasfa.jbs2bg.project.SourceLocation;
 import com.asdasfa.jbs2bg.workbench.WorkbenchProjectFlow;
@@ -62,7 +61,7 @@ class NpcDatabasePromotionTest {
     void addSelectedCreatesIndependentAssignmentAndKeepsDatabaseSelection() throws Exception {
         Path source = temporaryDirectory.resolve("catalog.txt");
         Files.writeString(source, "Master.esm | Amber | First | NordRace | 00000A\n");
-        ProjectSession session = ProjectSessions.create(emptySettings());
+        ProjectSession session = ProjectSession.create(emptySettings());
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session);
         NpcDatabaseFeature feature = feature(flow);
         feature.commitSource(NpcDatabaseSourceReader.read(source));
@@ -82,7 +81,7 @@ class NpcDatabasePromotionTest {
         assertEquals(Optional.empty(), returnAssignment(feature));
         Path saved = temporaryDirectory.resolve("promoted.jbs2bg");
         assertInstanceOf(ChangedOutcome.class, session.saveAs(saved));
-        ProjectSession reopened = ProjectSessions.create(emptySettings());
+        ProjectSession reopened = ProjectSession.create(emptySettings());
         assertInstanceOf(ChangedOutcome.class, reopened.open(saved));
         assertEquals("Amber", reopened.getSnapshot().getNpcMorphAssignments().getFirst().getDisplayName());
         assertEquals("A", reopened.getSnapshot().getNpcMorphAssignments().getFirst().getFormId());
@@ -97,7 +96,7 @@ class NpcDatabasePromotionTest {
                 + " | Blank plugin | Invalid01 | NordRace | 00000C\n"
                 + "Master.esm | Bad form | Invalid02 | NordRace | XYZ\n"
                 + "Master.esm | Hidden | Hidden01 | NordRace | 00000D\n");
-        ProjectSession session = ProjectSessions.create(emptySettings());
+        ProjectSession session = ProjectSession.create(emptySettings());
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session);
         flow.apply(NpcMorphAssignmentEdits.create("Existing", "Master.esm", "Existing01", "NordRace", "A"));
         NpcDatabaseFeature feature = feature(flow);
@@ -135,7 +134,7 @@ class NpcDatabasePromotionTest {
                 + "Master.esm | Broken | Broken01 | NordRace | XYZ\n"
                 + "Master.esm | Beta | Beta01 | NordRace | 00000B\n"
                 + "Master.esm | Gamma | Gamma01 | NordRace | 00000C\n");
-        ProjectSession session = ProjectSessions.create(emptySettings());
+        ProjectSession session = ProjectSession.create(emptySettings());
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session);
         NpcDatabaseFeature feature = feature(flow);
         feature.commitSource(NpcDatabaseSourceReader.read(source));
@@ -159,7 +158,7 @@ class NpcDatabasePromotionTest {
     void addSelectedCanAssignOneProjectSliderPreset() throws Exception {
         Path source = temporaryDirectory.resolve("random.txt");
         Files.writeString(source, "Master.esm | Amber | First | NordRace | 00000A\n");
-        ProjectSession session = ProjectSessions.create(emptySettings());
+        ProjectSession session = ProjectSession.create(emptySettings());
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session);
         flow.apply(SliderPresetEdits.create("Shape"));
         NpcDatabaseFeature feature = feature(flow);
@@ -180,7 +179,7 @@ class NpcDatabasePromotionTest {
     void promotionRejectsNonHexSourceFormIdBeforeCatalogNormalization() throws Exception {
         Path source = temporaryDirectory.resolve("invalid-form.txt");
         Files.writeString(source, "Master.esm | Broken | Bad01 | NordRace | ZZ00000A\n");
-        ProjectSession session = ProjectSessions.create(emptySettings());
+        ProjectSession session = ProjectSession.create(emptySettings());
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session);
         NpcDatabaseFeature feature = feature(flow);
         feature.commitSource(NpcDatabaseSourceReader.read(source));
@@ -202,7 +201,7 @@ class NpcDatabasePromotionTest {
     void addSelectedClassifiesCancelledOutcomeAsCancelled() throws Exception {
         Path source = temporaryDirectory.resolve("cancel-single.txt");
         Files.writeString(source, "Master.esm | Amber | First | NordRace | 00000A\n");
-        ScriptedPromotionSession session = new ScriptedPromotionSession(ProjectSessions.create(emptySettings()));
+        ScriptedPromotionSession session = new ScriptedPromotionSession(ProjectSession.create(emptySettings()));
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session);
         NpcDatabaseFeature feature = feature(flow);
         feature.commitSource(NpcDatabaseSourceReader.read(source));
@@ -233,7 +232,7 @@ class NpcDatabasePromotionTest {
                 + "Master.esm | BadForm | Bad01 | NordRace | XYZ\n"
                 + "Master.esm | Broken | Failed01 | NordRace | 00000C\n"
                 + "Master.esm | Stopped | Cancelled01 | NordRace | 00000D\n");
-        ScriptedPromotionSession session = new ScriptedPromotionSession(ProjectSessions.create(emptySettings()));
+        ScriptedPromotionSession session = new ScriptedPromotionSession(ProjectSession.create(emptySettings()));
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session);
         flow.apply(NpcMorphAssignmentEdits.create("Existing", "Master.esm", "Existing01", "NordRace", "A"));
         ProjectDiagnostic failure = new ProjectDiagnostic("TEST_PROMOTION_FAILED", DiagnosticSeverity.ERROR,

@@ -656,8 +656,7 @@ public final class TemplatesFeature
         }
         return new ChoiceFrame(choice.getName(), choice.isEnabled(), choice.getPercentageMinimum(),
                 choice.getPercentageMaximum(), preview,
-                choice.isMissingDefault(), choice.isMissingDefault() && choice.isEnabled()
-                && choice.getPercentageMinimum() == 100 && choice.getPercentageMaximum() == 100,
+                choice.isMissingDefault(), choice.isOmittedFromProjectFile(),
                 choice.isEnabled() && ProjectOutputFormatter.isSliderChoiceRedundant(choice, uunp, settings),
                 choice);
     }
