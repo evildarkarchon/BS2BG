@@ -115,10 +115,13 @@ public interface ProjectSession {
     ProjectOutcome refreshSettings();
 
     /**
-     * Applies one explicit Project edit atomically. Unknown edit request types are
-     * rejected with a structured diagnostic and the unchanged latest snapshot.
+     * Applies one explicit Project edit atomically. {@link ProjectEdit} is a closed
+     * sealed hierarchy covering Slider Preset, Custom Morph Target, and NPC Morph
+     * Assignment requests constructed through the public {@code *Edits} factories;
+     * lifecycle and domain validation rules return structured outcomes carrying the
+     * unchanged latest snapshot on rejection.
      *
-     * @param edit immutable edit request data
+     * @param edit immutable edit request from the sealed {@link ProjectEdit} hierarchy
      * @return a typed outcome carrying the latest coherent snapshot
      * @throws NullPointerException when edit is null
      */

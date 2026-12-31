@@ -6,11 +6,7 @@ package com.asdasfa.jbs2bg.project;
 public final class ProjectDiagnosticCodes {
 
     /**
-     * An edit request type is not recognized by this ProjectSession.
-     */
-    public static final String EDIT_UNSUPPORTED = "PROJECT_EDIT_UNSUPPORTED";
-    /**
-     * A known Project edit requires New Project or Open to establish active state.
+     * A Project edit requires New Project or Open to establish active state.
      */
     public static final String ACTIVE_PROJECT_REQUIRED = "PROJECT_ACTIVE_REQUIRED";
     /**
