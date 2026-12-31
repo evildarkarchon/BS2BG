@@ -13,6 +13,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -23,8 +24,11 @@ import org.junit.jupiter.api.io.TempDir;
 
 import com.asdasfa.jbs2bg.data.NPC;
 import com.asdasfa.jbs2bg.filtering.ColumnCriterion;
+import com.asdasfa.jbs2bg.filtering.FilterColumn;
+import com.asdasfa.jbs2bg.filtering.ProjectIdentities;
 import com.asdasfa.jbs2bg.filtering.SortKey;
 import com.asdasfa.jbs2bg.project.NpcMorphAssignmentIdentity;
+import com.asdasfa.jbs2bg.project.NpcMorphAssignmentSnapshot;
 import com.asdasfa.jbs2bg.project.ProjectSessions;
 import com.asdasfa.jbs2bg.testing.JavaFxFreeTypeGraph;
 import com.asdasfa.jbs2bg.workbench.MonotonicClock;
@@ -316,6 +320,30 @@ class NpcDatabaseFeatureTest {
         NpcDatabaseFeature.Update bulk = feature.dispatch(new NpcDatabaseFeature.AddAllVisible());
         assertEquals(OptionalLong.of(flow.frame().sequence()), bulk.projectSequence());
         assertEquals(WorkbenchFeature.DiagnosticsScope.OWNER_EXCLUSIVE, bulk.diagnosticsScope());
+    }
+
+    /**
+     * The canonical NPC Database columns expose the same headers and rendered cell text the table shows, including the
+     * blank display-name fallback, and NPC Database entry identities match Project NPC Morph Assignment identities.
+     */
+    @Test
+    void npcDatabaseColumnsMatchRenderedCellTextAndMorphAssignmentIdentity() {
+        NPC entry = new NPC("Skyrim.esm | | AlphaEditor | NordRace \"Nord\" | 0001A696");
+        List<String> columnIds = new ArrayList<>();
+        List<String> cellValues = new ArrayList<>();
+        for (FilterColumn<NPC> column : NpcDatabaseFeature.COLUMNS) {
+            columnIds.add(column.getId());
+            cellValues.add(column.cellValueOf(entry));
+        }
+
+        assertEquals(List.of("Name", "Master", "Race", "EditorID", "FormID"), columnIds);
+        assertEquals(List.of("Unnamed (AlphaEditor)", "Skyrim.esm", "NordRace", "AlphaEditor", "1A696"), cellValues);
+
+        NpcMorphAssignmentSnapshot assignment = new NpcMorphAssignmentSnapshot("Alpha", "Skyrim.esm", "AlphaEditor",
+                "NordRace", "1A696", List.of("Alpha", "Beta"));
+        assertSame(ProjectIdentities.npcDatabaseEntry(entry).getClass(),
+                ProjectIdentities.npcMorphAssignment(assignment).getClass());
+        assertEquals(ProjectIdentities.npcDatabaseEntry(entry), ProjectIdentities.npcMorphAssignment(assignment));
     }
 
     /**

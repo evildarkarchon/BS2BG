@@ -13,7 +13,6 @@ import java.util.TreeSet;
 import com.asdasfa.jbs2bg.data.NPC;
 import com.asdasfa.jbs2bg.filtering.ColumnCriterion;
 import com.asdasfa.jbs2bg.filtering.FilterColumn;
-import com.asdasfa.jbs2bg.filtering.NpcTableColumns;
 import com.asdasfa.jbs2bg.filtering.ProjectIdentities;
 import com.asdasfa.jbs2bg.filtering.SortDirection;
 import com.asdasfa.jbs2bg.filtering.SortKey;
@@ -293,7 +292,7 @@ public final class NpcDatabaseArea implements WorkbenchArea {
             }
         });
         npcSortChoices.put("Source order", List.of());
-        for (FilterColumn<NPC> column : NpcTableColumns.npcDatabase()) {
+        for (FilterColumn<NPC> column : NpcDatabaseFeature.COLUMNS) {
             npcSortChoices.put(column.getId() + " ascending", List.of(SortKey.ascending(column.getId())));
             npcSortChoices.put(column.getId() + " descending", List.of(SortKey.descending(column.getId())));
         }
@@ -563,7 +562,7 @@ public final class NpcDatabaseArea implements WorkbenchArea {
             if (sameColumn)
                 return;
         }
-        FilterColumn<NPC> column = NpcTableColumns.npcDatabase().stream()
+        FilterColumn<NPC> column = NpcDatabaseFeature.COLUMNS.stream()
                 .filter(candidate -> candidate.getId().equals(columnId)).findFirst().orElseThrow();
         ColumnCriterion criterion = feature.frame().criteria().stream()
                 .filter(candidate -> candidate.getColumnId().equals(columnId)).findFirst().orElse(null);

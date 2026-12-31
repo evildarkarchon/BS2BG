@@ -56,13 +56,13 @@ invocation. Delete the cache directory to force a fresh download and hash verifi
 | The FXML/controller graphs load | `FxmlGraphLoadingTest` loads `workbench.fxml` with `WorkbenchController` and, through the attached shell, every Area FXML with its constructor-injected controller ([ADR-0009](../adr/0009-workbench-areas-as-per-area-fxml-modules.md)), checks every `@FXML` field is injected, and asserts that no other FXML graph ships |
 | Preview profile isolation | `MainTest` requires an absolute `%LOCALAPPDATA%` root and resolves a distinct `BS2BG Preview` profile; the packaged smoke verifies the active Settings, generation, and theme files stay there without changing the stable profile or working directory |
 | Workbench Project lifecycle and centralized jobs | `JobCoordinatorTest` covers single admission, truthful progress, cancel/commit races, serialized result freshness, retry linkage, observer isolation, stale callbacks, and shutdown; `ProjectSessionOpenTest` proves detached Open parsing does not hold the publication lock; `WorkbenchProjectFlowTest` covers captured asynchronous Open, content-version and selected-source freshness, coherent lifecycle frames, and stale-effect rejection; `WorkbenchCloseCoordinatorTest` covers the JavaFX-free close-and-shutdown coordinator seam (active-job shutdown wait/resume, dirty-Settings confirmation and retry recapture, deferred Settings refresh, `AttemptId` focus recovery, and `finalClose` idempotence); `SettingsJobRunnerTest` covers multi-observer Settings job settlement and internal Reload chaining; `TemplatesFeatureTest`, `SettingsFeatureTest`, and `OutputFeatureTest` cover their immutable frame/intent seams; `WorkbenchControllerTest` covers the shell through the whole loaded Workbench (real JavaFX admission/progress/cancel/Activity/Retry, end-to-end close smoke journeys, and cross-Area journeys) and `OutputDrawerTest` the captured Output rendering, with platform effects substituted at the native chooser/dialog seam |
-| Logical visible-set behavior preserved | `FilteredViewTest` and `VisibleScopeCommandsTest` cover the filtering seam; each Area's `<Area>AreaTest` exercises its controls and their feature-backed visible state |
+| Logical visible-set behavior preserved | `FilteredViewTest` covers the filtering seam; each Area's `<Area>AreaTest` exercises its controls and their feature-backed visible state |
 | Project, Settings, and generated Output contracts | `ProjectSession*Test`, `ProjectJacksonCompatibilityTest`, `ProjectTest`, `ProjectPersistenceCompatibilityTest`, `SettingsJacksonAdapterTest`, `SettingsPairPublisherTest`, `ProjectOutputFormatterTest`, `BosJacksonWriterTest`, `OutputArtifactPublisherTest`, and `OutputRoutePolicyTest` required by the script; `JacksonJsonTest` and `JacksonDependencyPolicyTest` witness the shared JSON policy |
 
 The required suites the script asserts (report present, at least one test, zero failures/errors):
 `Java25ToolchainGuardTest`, `ProductionSourceGateTest`, `ProductionPlatformBanGateTest`, `FxTestToolkitTest`, `FxTestHarnessTest`,
 `FxmlGraphLoadingTest`, `LauncherTest`,
-`WindowsAppImageGateTest`, `MainTest`, `FilteredViewTest`, `VisibleScopeCommandsTest`, `ProjectSessionTest`,
+`WindowsAppImageGateTest`, `MainTest`, `FilteredViewTest`, `ProjectSessionTest`,
 `ProjectSessionOpenTest`, `ProjectSessionSaveTest`, `ProjectSessionImportTest`, `ProjectSessionSliderChoiceTest`,
 `ProjectJacksonCompatibilityTest`, `ProjectTest`, `ProjectPersistenceCompatibilityTest`, `JacksonJsonTest`,
 `JacksonDependencyPolicyTest`, `SettingsJacksonAdapterTest`, `SettingsPairPublisherTest`,
@@ -115,8 +115,8 @@ FX tests use `FxTestToolkit` and its JUnit companion `FxTestExtension` (both in 
 
 - The vendored ControlsFX `TableFilter` (which reached into `TableViewSkin`) is deleted. Workbench feature
   modules own `FilteredView` state and expose immutable visible rows to their JavaFX controls. The NPC Database
-  column-filter popup applies `ColumnCriterion` through the feature, and Morphs bulk commands pass a frozen
-  visible set to `VisibleScopeCommands`.
+  column-filter popup applies `ColumnCriterion` through the feature, and Morphs Area features submit frozen
+  visible-scope edits directly through `WorkbenchProjectFlow`.
 - Type-ahead and selection reveal call `scrollTo` directly. JavaFX's `VirtualFlow.scrollTo` (unchanged from 25 through 27) performs the
   minimal scroll and is a no-op when the row is already visible, so the JavaFX 8 `isIndexVisible` skin probe
   had no remaining purpose.

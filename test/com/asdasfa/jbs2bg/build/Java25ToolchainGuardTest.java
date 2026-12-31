@@ -325,6 +325,39 @@ class Java25ToolchainGuardTest {
                 "centralized job and Project operation seams must remain JavaFX-independent");
     }
 
+    /**
+     * Filtering package bytecode stays a pure view/filtering seam independent of JavaFX, ProjectSession, and
+     * ProjectEdit types.
+     */
+    @Test
+    void filteringPackageHasNoJavaFxOrProjectEditConstantPoolReferences() throws IOException, URISyntaxException {
+        List<String> forbidden = List.of(
+                "javafx/",
+                "com/asdasfa/jbs2bg/project/ProjectSession",
+                "com/asdasfa/jbs2bg/project/ProjectEdit",
+                "com/asdasfa/jbs2bg/project/SliderPresetEdits",
+                "com/asdasfa/jbs2bg/project/CustomMorphTargetEdits",
+                "com/asdasfa/jbs2bg/project/NpcMorphAssignmentEdits");
+        List<String> violations = new ArrayList<>();
+        int scanned = 0;
+        Path classesRoot = productionClassesRoot();
+        for (Path classFile : productionClassFiles()) {
+            String relative = classesRoot.relativize(classFile).toString().replace('\\', '/');
+            if (!relative.startsWith("com/asdasfa/jbs2bg/filtering/"))
+                continue;
+            scanned++;
+            for (String constant : readConstantPoolText(classFile)) {
+                for (String token : forbidden) {
+                    if (constant.contains(token))
+                        violations.add(relative + " -> " + constant);
+                }
+            }
+        }
+        assertTrue(scanned > 0, "expected compiled production classes under com/asdasfa/jbs2bg/filtering/");
+        assertEquals(List.of(), violations,
+                "filtering package must remain free of JavaFX, ProjectSession, and ProjectEdit references");
+    }
+
     @Test
     void previewFeaturesAreNotEnabledOnTheTestJvm() {
         List<String> jvmArgs = ManagementFactory.getRuntimeMXBean().getInputArguments();

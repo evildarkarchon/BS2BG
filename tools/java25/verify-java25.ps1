@@ -210,7 +210,6 @@ $requiredSuites = @(
     'com.asdasfa.jbs2bg.build.WindowsAppImageGateTest',
     'com.asdasfa.jbs2bg.MainTest',
     'com.asdasfa.jbs2bg.filtering.FilteredViewTest',
-    'com.asdasfa.jbs2bg.filtering.VisibleScopeCommandsTest',
     'com.asdasfa.jbs2bg.project.ProjectSessionTest',
     'com.asdasfa.jbs2bg.project.ProjectSessionOpenTest',
     'com.asdasfa.jbs2bg.project.ProjectSessionSaveTest',

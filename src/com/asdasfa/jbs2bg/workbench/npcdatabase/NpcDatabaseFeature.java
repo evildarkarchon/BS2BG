@@ -15,8 +15,8 @@ import java.util.random.RandomGenerator;
 
 import com.asdasfa.jbs2bg.data.NPC;
 import com.asdasfa.jbs2bg.filtering.ColumnCriterion;
+import com.asdasfa.jbs2bg.filtering.FilterColumn;
 import com.asdasfa.jbs2bg.filtering.FilteredView;
-import com.asdasfa.jbs2bg.filtering.NpcTableColumns;
 import com.asdasfa.jbs2bg.filtering.ProjectIdentities;
 import com.asdasfa.jbs2bg.filtering.SortKey;
 import com.asdasfa.jbs2bg.project.ChangedOutcome;
@@ -40,6 +40,18 @@ import com.asdasfa.jbs2bg.workbench.WorkbenchProjectFlow;
  */
 public final class NpcDatabaseFeature
         implements WorkbenchFeature<NpcDatabaseFeature.Intent, NpcDatabaseFeature.Update, NpcDatabaseFeature.Effect> {
+
+    /**
+     * Canonical NPC Database table columns, in table order. The IDs match the column headers users see and each
+     * extractor returns the rendered cell text, so criteria and sort choices built from displayed values match the
+     * catalog view.
+     */
+    static final List<FilterColumn<NPC>> COLUMNS = List.of(
+            FilterColumn.of("Name", NPC::getName),
+            FilterColumn.of("Master", NPC::getMod),
+            FilterColumn.of("Race", NPC::getRace),
+            FilterColumn.of("EditorID", NPC::getEditorId),
+            FilterColumn.of("FormID", NPC::getFormId));
 
     private final LinkedHashMap<Path, List<NPC>> sourceRows = new LinkedHashMap<>();
     private final FilteredView<NPC, NpcMorphAssignmentIdentity> view;
@@ -123,7 +135,7 @@ public final class NpcDatabaseFeature
     NpcDatabaseFeature(WorkbenchProjectFlow projectFlow, Clock clock, RandomGenerator random) {
         this.projectFlow = Objects.requireNonNull(projectFlow, "projectFlow");
         this.view = FilteredView.<NPC, NpcMorphAssignmentIdentity>builder(
-                NpcTableColumns.npcDatabase(), ProjectIdentities::npcDatabaseEntry)
+                COLUMNS, ProjectIdentities::npcDatabaseEntry)
                 .typeAhead(Objects.requireNonNull(clock, "clock"), NPC::getName)
                 .build();
         this.random = Objects.requireNonNull(random, "random");
