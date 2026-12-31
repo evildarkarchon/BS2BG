@@ -226,6 +226,7 @@ $requiredSuites = @(
     'com.asdasfa.jbs2bg.storage.DirectoryTransactionLockTest',
     'com.asdasfa.jbs2bg.data.SettingsJacksonAdapterTest',
     'com.asdasfa.jbs2bg.data.SettingsPairPublisherTest',
+    'com.asdasfa.jbs2bg.presentation.ProjectDiagnosticFormatterTest',
     'com.asdasfa.jbs2bg.presentation.ProjectOutputFormatterTest',
     'com.asdasfa.jbs2bg.presentation.BosJacksonWriterTest',
     'com.asdasfa.jbs2bg.presentation.OutputArtifactPublisherTest',

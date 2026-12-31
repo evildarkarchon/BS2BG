@@ -303,6 +303,29 @@ class Java25ToolchainGuardTest {
     }
 
     /**
+     * Presentation package bytecode remains completely independent from JavaFX.
+     */
+    @Test
+    void presentationPackageHasNoJavaFxConstantPoolReferences() throws IOException, URISyntaxException {
+        List<String> violations = new ArrayList<>();
+        Path classesRoot = productionClassesRoot();
+        int checkedClasses = 0;
+        for (Path classFile : productionClassFiles()) {
+            String relative = classesRoot.relativize(classFile).toString().replace('\\', '/');
+            if (!relative.startsWith("com/asdasfa/jbs2bg/presentation/"))
+                continue;
+            checkedClasses++;
+            for (String constant : readConstantPoolText(classFile)) {
+                if (constant.contains("javafx/"))
+                    violations.add(relative + " -> " + constant);
+            }
+        }
+        assertTrue(checkedClasses > 0, "expected compiled presentation classes under com/asdasfa/jbs2bg/presentation/");
+        assertEquals(List.of(), violations,
+                "presentation package must remain JavaFX-free");
+    }
+
+    /**
      * Coordinator, Project operation context, and Workbench flow bytecode remain independent from JavaFX.
      */
     @Test

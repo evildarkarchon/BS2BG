@@ -43,6 +43,30 @@ class ProjectSessionTest {
     }
 
     /**
+     * Verifies one ProjectSnapshot collection getter's immutable generic element contract.
+     *
+     * @param getterName        public ProjectSnapshot collection getter
+     * @param snapshotType      required immutable element type
+     * @param expectedAccessors complete public API allowed on the immutable value
+     * @throws Exception when the getter is absent or its reflective signature cannot be inspected
+     */
+    private static void assertImmutableSnapshotGetter(String getterName, Class<?> snapshotType,
+                                                      String... expectedAccessors) throws Exception {
+        Method getter = ProjectSnapshot.class.getMethod(getterName);
+        assertEquals(List.class, getter.getReturnType());
+        ParameterizedType returnType = (ParameterizedType) getter.getGenericReturnType();
+        assertEquals(snapshotType, returnType.getActualTypeArguments()[0]);
+
+        List<String> publicApi = new ArrayList<>();
+        for (Method method : snapshotType.getDeclaredMethods()) {
+            if (Modifier.isPublic(method.getModifiers()))
+                publicApi.add(method.getName());
+        }
+        Collections.sort(publicApi);
+        assertEquals(Arrays.asList(expectedAccessors), publicApi);
+    }
+
+    /**
      * Recursively rejects forbidden raw, array, and generic contract types.
      */
     private static void assertExternalType(Type type) {
@@ -1537,6 +1561,22 @@ class ProjectSessionTest {
                 assertExternalType(parameterType);
         }
         assertClassDoesNotReferenceJavaFx(implementation);
+    }
+
+    /**
+     * Locks ProjectSnapshot collections to read-only element types with no public mutation routes.
+     *
+     * @throws Exception when a required collection getter is absent
+     */
+    @Test
+    void projectSnapshotCollectionsExposeOnlyImmutableSnapshotValues() throws Exception {
+        assertImmutableSnapshotGetter("getSliderPresets", SliderPresetSnapshot.class,
+                "getName", "getSliderChoices", "isUunp");
+        assertImmutableSnapshotGetter("getCustomMorphTargets", CustomMorphTargetSnapshot.class,
+                "getName", "getSliderPresetNames");
+        assertImmutableSnapshotGetter("getNpcMorphAssignments", NpcMorphAssignmentSnapshot.class,
+                "getDisplayName", "getEditorId", "getFormId", "getPluginName", "getRace",
+                "getSliderPresetNames");
     }
 
     /**
