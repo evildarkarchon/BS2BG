@@ -41,25 +41,12 @@ final class ScriptedPromotionSession implements ProjectSession {
 
     /** Scripts subsequent single-row {@link #apply(ProjectEdit)} calls to return a cancelled outcome. */
     void cancelApplies() {
-        cancelApplies(List.of());
-    }
-
-    /** Scripts subsequent single-row {@link #apply(ProjectEdit)} calls to return a cancelled outcome with diagnostics. */
-    void cancelApplies(List<ProjectDiagnostic> diagnostics) {
-        List<ProjectDiagnostic> copy = List.copyOf(diagnostics);
-        singleApplyOverride = snapshot -> new CancelledOutcome(snapshot, copy);
+        singleApplyOverride = CancelledOutcome::new;
     }
 
     /** Scripts a bulk-promotion row with the matching editor ID to return a cancelled outcome. */
     void cancelBulkRow(String editorId) {
-        cancelBulkRow(editorId, List.of());
-    }
-
-    /** Scripts a bulk-promotion row with the matching editor ID to return a cancelled outcome with diagnostics. */
-    void cancelBulkRow(String editorId, List<ProjectDiagnostic> diagnostics) {
-        List<ProjectDiagnostic> copy = List.copyOf(diagnostics);
-        bulkRowOverrides.put(Objects.requireNonNull(editorId, "editorId"),
-                snapshot -> new CancelledOutcome(snapshot, copy));
+        bulkRowOverrides.put(Objects.requireNonNull(editorId, "editorId"), CancelledOutcome::new);
     }
 
     /** Scripts a bulk-promotion row with the matching editor ID to return a failed outcome. */

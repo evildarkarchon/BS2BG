@@ -441,8 +441,7 @@ class NpcDatabaseAreaTest extends AreaTest<NpcDatabaseArea> {
         Files.writeString(source, "Skyrim.esm | Existing | Existing01 | NordRace | 00012345\n"
                 + "Skyrim.esm | Amber | Amber01 | NordRace | 00012346\n");
         platform.respondNpcSourcesWith(Optional.of(List.of(source)));
-        ScriptedPromotionSession session = new ScriptedPromotionSession(fixture().newSession());
-        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session);
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture().newSession());
         flow.apply(NpcMorphAssignmentEdits.create("Existing", "Skyrim.esm", "Existing01", "NordRace", "12345"));
         FxTestToolkit.runOnFxThread(() -> {
             host(flow);

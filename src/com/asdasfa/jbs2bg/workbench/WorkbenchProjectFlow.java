@@ -121,34 +121,11 @@ public final class WorkbenchProjectFlow {
     }
 
     /**
-     * Classifies one typed Project outcome into durable job disposition, effects, and diagnostics.
+     * Classifies one typed Open outcome into durable job disposition, effects, and diagnostics.
      */
     private static JobCoordinator.Result<ProjectOutcome> openResult(ProjectOutcome outcome,
                                                                     Optional<String> staleReason) {
-        List<JobCoordinator.Diagnostic> diagnostics = outcome.getDiagnostics().stream()
-                .map(WorkbenchProjectFlow::jobDiagnostic)
-                .toList();
-        if (staleReason.isPresent()) {
-            List<JobCoordinator.Diagnostic> staleDiagnostics = new java.util.ArrayList<>(diagnostics);
-            staleDiagnostics.add(new JobCoordinator.Diagnostic("STALE_RESULT",
-                    "Open result was not published because " + staleReason.orElseThrow() + ".",
-                    Optional.empty()));
-            return JobCoordinator.Result.completedWithIssues(outcome, "Open result was stale.", List.of(),
-                    staleDiagnostics);
-        }
-        return switch (outcome) {
-            case CancelledOutcome _ ->
-                    JobCoordinator.Result.cancelled(outcome, "Open Project cancelled.", List.of(), diagnostics);
-            case FailedOutcome _, RejectedOutcome _ ->
-                    JobCoordinator.Result.failed(outcome,
-                            "Open Project failed with " + diagnosticSummary(diagnostics.size()) + ".", diagnostics);
-            case ChangedOutcome _, UnchangedOutcome _ -> diagnostics.isEmpty()
-                    ? JobCoordinator.Result.completed(outcome, "Project opened.", List.of("Project published"),
-                            diagnostics)
-                    : JobCoordinator.Result.completedWithIssues(outcome,
-                            "Project opened with " + diagnosticSummary(diagnostics.size()) + ".",
-                            List.of("Project published"), diagnostics);
-        };
+        return persistenceResult(outcome, staleReason, "Open", "opened", "Project published");
     }
 
     /**
@@ -160,29 +137,50 @@ public final class WorkbenchProjectFlow {
      */
     private static JobCoordinator.Result<ProjectOutcome> saveResult(ProjectOutcome outcome,
                                                                     Optional<String> staleReason) {
+        return persistenceResult(outcome, staleReason, "Save", "saved", "Project file replaced");
+    }
+
+    /**
+     * Classifies one typed persistence outcome (Open or Save), enforcing freshness refusal before exhaustive
+     * {@link ProjectOutcome} dispatch.
+     *
+     * @param outcome         authoritative synchronous ProjectSession result
+     * @param staleReason     freshness refusal detected at the commit boundary, when present
+     * @param actionLabel     capitalized operation label used in stale, cancelled, and failed summaries
+     * @param completedVerb   past-tense verb used in completed summaries
+     * @param committedEffect effect recorded when the outcome published or replaced persisted state
+     * @return terminal coordinator result retaining the outcome needed on the publication lane
+     */
+    private static JobCoordinator.Result<ProjectOutcome> persistenceResult(ProjectOutcome outcome,
+                                                                           Optional<String> staleReason,
+                                                                           String actionLabel,
+                                                                           String completedVerb,
+                                                                           String committedEffect) {
         List<JobCoordinator.Diagnostic> diagnostics = outcome.getDiagnostics().stream()
                 .map(WorkbenchProjectFlow::jobDiagnostic)
                 .toList();
         if (staleReason.isPresent()) {
             List<JobCoordinator.Diagnostic> staleDiagnostics = new java.util.ArrayList<>(diagnostics);
             staleDiagnostics.add(new JobCoordinator.Diagnostic("STALE_RESULT",
-                    "Save result was not published because " + staleReason.orElseThrow() + ".",
+                    actionLabel + " result was not published because " + staleReason.orElseThrow() + ".",
                     Optional.empty()));
-            return JobCoordinator.Result.completedWithIssues(outcome, "Save result was stale.", List.of(),
+            return JobCoordinator.Result.completedWithIssues(outcome, actionLabel + " result was stale.", List.of(),
                     staleDiagnostics);
         }
         return switch (outcome) {
             case CancelledOutcome _ ->
-                    JobCoordinator.Result.cancelled(outcome, "Save Project cancelled.", List.of(), diagnostics);
+                    JobCoordinator.Result.cancelled(outcome, actionLabel + " Project cancelled.", List.of(),
+                            diagnostics);
             case FailedOutcome _, RejectedOutcome _ ->
                     JobCoordinator.Result.failed(outcome,
-                            "Save Project failed with " + diagnosticSummary(diagnostics.size()) + ".", diagnostics);
+                            actionLabel + " Project failed with " + diagnosticSummary(diagnostics.size()) + ".",
+                            diagnostics);
             case ChangedOutcome _, UnchangedOutcome _ -> diagnostics.isEmpty()
-                    ? JobCoordinator.Result.completed(outcome, "Project saved.", List.of("Project file replaced"),
-                            diagnostics)
+                    ? JobCoordinator.Result.completed(outcome, "Project " + completedVerb + ".",
+                            List.of(committedEffect), diagnostics)
                     : JobCoordinator.Result.completedWithIssues(outcome,
-                            "Project saved with " + diagnosticSummary(diagnostics.size()) + ".",
-                            List.of("Project file replaced"), diagnostics);
+                            "Project " + completedVerb + " with " + diagnosticSummary(diagnostics.size()) + ".",
+                            List.of(committedEffect), diagnostics);
         };
     }
 

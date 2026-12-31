@@ -668,22 +668,29 @@ class ProjectSessionTest {
     void editsFromAllFamiliesBeforeActiveProjectReturnStructuredRejection() {
         ProjectSession session = ProjectSession.create(emptySettings());
         ProjectSnapshot before = session.getSnapshot();
+        assertEquals(ProjectLifecycleStatus.NO_PROJECT, before.getLifecycleStatus());
+        assertFalse(before.isDirty());
         List<ProjectEdit> edits = List.of(
                 SliderPresetEdits.create("Alpha"),
                 CustomMorphTargetEdits.create("All|Female"),
                 NpcMorphAssignmentEdits.create("Aela", "Skyrim.esm", "Aela", "NordRace", "0001A696"));
 
         assertThrows(NullPointerException.class, () -> session.apply(null));
+        assertSame(before, session.getSnapshot());
         for (ProjectEdit edit : edits) {
             ProjectOutcome outcome = session.apply(edit);
 
             assertInstanceOf(RejectedOutcome.class, outcome);
             assertSame(before, outcome.getSnapshot());
             assertSame(before, session.getSnapshot());
-            assertFalse(before.isDirty());
-            assertEquals(ProjectDiagnosticCodes.ACTIVE_PROJECT_REQUIRED,
-                    outcome.getDiagnostics().getFirst().getCode());
-            assertEquals("project", outcome.getDiagnostics().getFirst().getSourceLocation().getElement().get());
+            assertEquals(ProjectLifecycleStatus.NO_PROJECT, outcome.getSnapshot().getLifecycleStatus());
+            assertFalse(outcome.getSnapshot().isDirty());
+            assertEquals(1, outcome.getDiagnostics().size());
+            ProjectDiagnostic diagnostic = outcome.getDiagnostics().getFirst();
+            assertEquals(DiagnosticSeverity.ERROR, diagnostic.getSeverity());
+            assertEquals(ProjectDiagnosticCodes.ACTIVE_PROJECT_REQUIRED, diagnostic.getCode());
+            assertEquals("project", diagnostic.getSourceLocation().getElement().orElseThrow());
+            assertEquals("Create or open a Project before applying edits.", diagnostic.getMessage());
         }
     }
 
@@ -1771,26 +1778,6 @@ class ProjectSessionTest {
         assertEquals(Arrays.asList("Beta"),
                 deleted.getSnapshot().getCustomMorphTargets().getFirst().getSliderPresetNames());
         assertSame(deleted.getSnapshot(), session.getSnapshot());
-    }
-
-    /**
-     * Verifies that a recognized catalog edit cannot manufacture active state before
-     * New Project or Open and reports the lifecycle problem without throwing.
-     */
-    @Test
-    void sliderPresetEditBeforeActiveProjectReturnsStructuredRejection() {
-        ProjectSession session = ProjectSession.create(emptySettings());
-        ProjectSnapshot before = session.getSnapshot();
-
-        ProjectOutcome outcome = session.apply(SliderPresetEdits.create("Alpha"));
-
-        assertInstanceOf(RejectedOutcome.class, outcome);
-        assertSame(before, outcome.getSnapshot());
-        assertSame(before, session.getSnapshot());
-        assertFalse(before.isDirty());
-        assertEquals(ProjectDiagnosticCodes.ACTIVE_PROJECT_REQUIRED,
-                outcome.getDiagnostics().getFirst().getCode());
-        assertEquals("project", outcome.getDiagnostics().getFirst().getSourceLocation().getElement().get());
     }
 
     /**
