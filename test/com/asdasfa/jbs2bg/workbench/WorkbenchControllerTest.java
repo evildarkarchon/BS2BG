@@ -14,7 +14,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -3356,51 +3355,6 @@ class WorkbenchControllerTest {
                 stage.close();
             }
         });
-    }
-
-    /** ExecutorService that runs submitted work inline for deterministic reentrancy coverage. */
-    private static final class InlineExecutorService extends AbstractExecutorService {
-        private boolean shutdown;
-
-        /** Marks the inline executor unavailable for later submissions. */
-        @Override
-        public void shutdown() {
-            shutdown = true;
-        }
-
-        /** Marks shutdown and reports that no queued tasks exist. */
-        @Override
-        public List<Runnable> shutdownNow() {
-            shutdown = true;
-            return List.of();
-        }
-
-        /** @return whether shutdown was requested */
-        @Override
-        public boolean isShutdown() {
-            return shutdown;
-        }
-
-        /** @return whether the inline executor has terminated */
-        @Override
-        public boolean isTerminated() {
-            return shutdown;
-        }
-
-        /** Inline execution never needs to wait for termination. */
-        @Override
-        public boolean awaitTermination(long timeout, TimeUnit unit) {
-            Objects.requireNonNull(unit, "unit");
-            return shutdown;
-        }
-
-        /** Executes one accepted task before returning to its submitter. */
-        @Override
-        public void execute(Runnable command) {
-            if (shutdown)
-                throw new java.util.concurrent.RejectedExecutionException("inline executor is shut down");
-            Objects.requireNonNull(command, "command").run();
-        }
     }
 
 }

@@ -91,11 +91,7 @@ public final class WorkbenchFeedbackCoordinator {
      * evidence, reporting any dynamic admission refusal through status and Retry accessible help.
      */
     public void retrySelectedActivity() {
-        if (selectedActivity == null || selectedActivity.jobDetails().isEmpty())
-            return;
-        JobCoordinator.AttemptId attemptId = new JobCoordinator.AttemptId(
-                selectedActivity.jobDetails().orElseThrow().attemptId());
-        retryAttempt(attemptId, selectedActivity.operation());
+        selectedAttemptId().ifPresent(attemptId -> retryAttempt(attemptId, selectedActivity.operation()));
     }
 
     /**
@@ -246,20 +242,24 @@ public final class WorkbenchFeedbackCoordinator {
     /** Projects truthful active phase progress and status text without inventing percentages. */
     private static ActiveJobProjection projectActiveJob(JobCoordinator.Attempt attempt) {
         JobCoordinator.Progress progress = attempt.progress();
+        String operation = attempt.operation().name();
+        String phase = progress.phase();
         OptionalDouble ratio;
         String progressText;
+        String statusText;
         if (progress.completedUnits().isPresent()) {
             long completed = progress.completedUnits().orElseThrow();
             long total = progress.totalUnits().orElseThrow();
             ratio = OptionalDouble.of((double) completed / (double) total);
-            progressText = progress.percentage().orElseThrow() + "%";
+            String percentage = progress.percentage().orElseThrow() + "%";
+            progressText = percentage;
+            statusText = operation + " — " + phase + " — " + percentage;
         } else {
             ratio = OptionalDouble.empty();
             progressText = "indeterminate";
+            statusText = operation + " — " + phase;
         }
-        String accessibleHelp = attempt.operation().name() + ", " + progress.phase() + ", " + progressText + ".";
-        String statusText = attempt.operation().name() + " — " + progress.phase()
-                + (progress.percentage().isPresent() ? " — " + progress.percentage().orElseThrow() + "%" : "");
+        String accessibleHelp = operation + ", " + phase + ", " + progressText + ".";
         return new ActiveJobProjection(ratio, accessibleHelp, statusText, accessibleHelp);
     }
 

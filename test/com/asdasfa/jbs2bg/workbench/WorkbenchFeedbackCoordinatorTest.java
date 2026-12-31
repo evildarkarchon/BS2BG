@@ -1,5 +1,8 @@
 package com.asdasfa.jbs2bg.workbench;
 
+import static com.asdasfa.jbs2bg.workbench.WorkbenchJobTestSupport.deterministicJobs;
+import static com.asdasfa.jbs2bg.workbench.WorkbenchJobTestSupport.drain;
+import static com.asdasfa.jbs2bg.workbench.WorkbenchJobTestSupport.inlineJobs;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -12,12 +15,10 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
-import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
-import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -54,37 +55,6 @@ final class WorkbenchFeedbackCoordinatorTest {
 
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-09-01T20:00:00Z"), ZoneOffset.UTC);
 
-    /** Creates a deterministic manual-lane coordinator. */
-    private static JobCoordinator manualJobs(ManualExecutor worker, ManualExecutor publication) {
-        return new JobCoordinator(worker, publication, CLOCK,
-                (delay, action) -> () -> {
-                    // Deterministic coordinator tests settle before prolonged cancellation timers fire.
-                }, failure -> {
-            throw new AssertionError("Unexpected callback failure", failure);
-        });
-    }
-
-    /** Creates a deterministic inline worker + inline publication coordinator. */
-    private static JobCoordinator inlineJobs() {
-        return new JobCoordinator(new InlineExecutorService(), Runnable::run, CLOCK,
-                (delay, action) -> () -> {
-                    // Inline completion settles immediately without prolonged cancellation timers.
-                }, failure -> {
-            throw new AssertionError("Unexpected callback failure", failure);
-        });
-    }
-
-    /** Runs every queued publication-lane task until the manual executor is empty. */
-    private static void drain(ManualExecutor publication) {
-        while (true) {
-            try {
-                publication.runNext();
-            } catch (NoSuchElementException empty) {
-                return;
-            }
-        }
-    }
-
     /** Bytecode closure of WorkbenchFeedbackCoordinator must remain completely free of JavaFX and Area types. */
     @Test
     void coordinatorTypeGraphRemainsJavaFxFree() {
@@ -101,7 +71,7 @@ final class WorkbenchFeedbackCoordinatorTest {
     void initializeControlsProjectsIdleSurfaceDefaults() {
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
-        JobCoordinator jobs = manualJobs(worker, publication);
+        JobCoordinator jobs = deterministicJobs(worker, publication, CLOCK);
         WorkbenchFeedback feedback = new WorkbenchFeedback(CLOCK);
         ScriptedFeedbackHost host = new ScriptedFeedbackHost();
 
@@ -135,7 +105,7 @@ final class WorkbenchFeedbackCoordinatorTest {
     void activeJobFramesProjectDeterminateIndeterminateCancelStatesAndIdleRestoration() throws Exception {
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
-        JobCoordinator jobs = manualJobs(worker, publication);
+        JobCoordinator jobs = deterministicJobs(worker, publication, CLOCK);
         WorkbenchFeedback feedback = new WorkbenchFeedback(CLOCK);
         ScriptedFeedbackHost host = new ScriptedFeedbackHost();
         WorkbenchFeedbackCoordinator coordinator = new WorkbenchFeedbackCoordinator(jobs, feedback, host);
@@ -254,7 +224,7 @@ final class WorkbenchFeedbackCoordinatorTest {
     void terminalLifecyclesPublishExactSeverityDispositionAndJobDetails() throws Exception {
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
-        JobCoordinator jobs = manualJobs(worker, publication);
+        JobCoordinator jobs = deterministicJobs(worker, publication, CLOCK);
         WorkbenchFeedback feedback = new WorkbenchFeedback(CLOCK);
         ScriptedFeedbackHost host = new ScriptedFeedbackHost();
         WorkbenchFeedbackCoordinator coordinator = new WorkbenchFeedbackCoordinator(jobs, feedback, host);
@@ -374,7 +344,7 @@ final class WorkbenchFeedbackCoordinatorTest {
     void repeatedTerminalFramesSuppressDuplicateFeedbackAndSkipProjectReconciliation() throws Exception {
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
-        JobCoordinator jobs = manualJobs(worker, publication);
+        JobCoordinator jobs = deterministicJobs(worker, publication, CLOCK);
         WorkbenchFeedback feedback = new WorkbenchFeedback(CLOCK);
         ScriptedFeedbackHost host = new ScriptedFeedbackHost();
         WorkbenchFeedbackCoordinator coordinator = new WorkbenchFeedbackCoordinator(jobs, feedback, host);
@@ -429,7 +399,7 @@ final class WorkbenchFeedbackCoordinatorTest {
     void failureDialogFormatsDiagnosticsOrFallsBackToSummaryAndRespectsRetryEligibility() throws Exception {
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
-        JobCoordinator jobs = manualJobs(worker, publication);
+        JobCoordinator jobs = deterministicJobs(worker, publication, CLOCK);
         WorkbenchFeedback feedback = new WorkbenchFeedback(CLOCK);
         ScriptedFeedbackHost host = new ScriptedFeedbackHost();
         WorkbenchFeedbackCoordinator coordinator = new WorkbenchFeedbackCoordinator(jobs, feedback, host);
@@ -529,7 +499,7 @@ final class WorkbenchFeedbackCoordinatorTest {
     void activitySelectionTracksRetryEligibilityAcrossActiveJobsShutdownNonJobRecordsAndEviction() throws Exception {
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
-        JobCoordinator jobs = manualJobs(worker, publication);
+        JobCoordinator jobs = deterministicJobs(worker, publication, CLOCK);
         WorkbenchFeedback feedback = new WorkbenchFeedback(CLOCK);
         ScriptedFeedbackHost host = new ScriptedFeedbackHost();
         WorkbenchFeedbackCoordinator coordinator = new WorkbenchFeedbackCoordinator(jobs, feedback, host);
@@ -639,7 +609,7 @@ final class WorkbenchFeedbackCoordinatorTest {
     void refusedRetryPublishesStatusAndUpdatesRetryHelpOnlyWhenRefusedAttemptIsSelected() throws Exception {
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
-        JobCoordinator jobs = manualJobs(worker, publication);
+        JobCoordinator jobs = deterministicJobs(worker, publication, CLOCK);
         WorkbenchFeedback feedback = new WorkbenchFeedback(CLOCK);
         ScriptedFeedbackHost host = new ScriptedFeedbackHost();
         WorkbenchFeedbackCoordinator coordinator = new WorkbenchFeedbackCoordinator(jobs, feedback, host);
@@ -762,7 +732,7 @@ final class WorkbenchFeedbackCoordinatorTest {
     @Test
     void inlineFailureDialogRetryNeverOverwritesInnerAttemptWithOuterStaleProjection() {
         // 1. Inline worker + inline publication: inner retry succeeds inline; final surface & feedback are attempt 2.
-        JobCoordinator inline = inlineJobs();
+        JobCoordinator inline = inlineJobs(CLOCK);
         WorkbenchFeedback inlineFeedback = new WorkbenchFeedback(CLOCK);
         ScriptedFeedbackHost inlineHost = new ScriptedFeedbackHost();
         WorkbenchFeedbackCoordinator inlineCoordinator =
@@ -800,11 +770,7 @@ final class WorkbenchFeedbackCoordinatorTest {
 
         // 2. Manual worker + inline publication: inner retry stays active after dialog returns; active controls win.
         ManualExecutor manualWorker = new ManualExecutor();
-        JobCoordinator inlinePublication = new JobCoordinator(manualWorker, Runnable::run, CLOCK,
-                (delay, action) -> () -> {
-                }, failure -> {
-            throw new AssertionError("Unexpected callback failure", failure);
-        });
+        JobCoordinator inlinePublication = deterministicJobs(manualWorker, Runnable::run, CLOCK);
         WorkbenchFeedback activeFeedback = new WorkbenchFeedback(CLOCK);
         ScriptedFeedbackHost activeHost = new ScriptedFeedbackHost();
         WorkbenchFeedbackCoordinator activeCoordinator =
@@ -833,7 +799,7 @@ final class WorkbenchFeedbackCoordinatorTest {
     void publishProjectOutcomeProjectsAllIntentsDiagnosticSeveritiesAndPluralization() {
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
-        JobCoordinator jobs = manualJobs(worker, publication);
+        JobCoordinator jobs = deterministicJobs(worker, publication, CLOCK);
         WorkbenchFeedback feedback = new WorkbenchFeedback(CLOCK);
         ScriptedFeedbackHost host = new ScriptedFeedbackHost();
         WorkbenchFeedbackCoordinator coordinator = new WorkbenchFeedbackCoordinator(jobs, feedback, host);
@@ -934,7 +900,7 @@ final class WorkbenchFeedbackCoordinatorTest {
     void publishProjectCancellationPublishesActivityWithoutInfoBarForAllIntentsAndNull() {
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
-        JobCoordinator jobs = manualJobs(worker, publication);
+        JobCoordinator jobs = deterministicJobs(worker, publication, CLOCK);
         WorkbenchFeedback feedback = new WorkbenchFeedback(CLOCK);
         ScriptedFeedbackHost host = new ScriptedFeedbackHost();
         WorkbenchFeedbackCoordinator coordinator = new WorkbenchFeedbackCoordinator(jobs, feedback, host);
@@ -1059,43 +1025,6 @@ final class WorkbenchFeedbackCoordinatorTest {
             failureDialogs.add(spec);
             events.add("failureDialog:" + spec.title());
             return failureAnswers.isEmpty() ? DialogAction.CLOSE : failureAnswers.removeFirst();
-        }
-    }
-
-    /** Minimal inline ExecutorService for deterministic reentrancy coverage. */
-    private static final class InlineExecutorService extends AbstractExecutorService {
-        private boolean shutdown;
-
-        @Override
-        public void shutdown() {
-            shutdown = true;
-        }
-
-        @Override
-        public List<Runnable> shutdownNow() {
-            shutdown = true;
-            return List.of();
-        }
-
-        @Override
-        public boolean isShutdown() {
-            return shutdown;
-        }
-
-        @Override
-        public boolean isTerminated() {
-            return shutdown;
-        }
-
-        @Override
-        public boolean awaitTermination(long timeout, TimeUnit unit) {
-            Objects.requireNonNull(unit, "unit");
-            return shutdown;
-        }
-
-        @Override
-        public void execute(Runnable command) {
-            Objects.requireNonNull(command, "command").run();
         }
     }
 }

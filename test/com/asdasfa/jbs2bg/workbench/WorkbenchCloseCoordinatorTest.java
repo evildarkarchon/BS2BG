@@ -1,5 +1,8 @@
 package com.asdasfa.jbs2bg.workbench;
 
+import static com.asdasfa.jbs2bg.workbench.WorkbenchJobTestSupport.deterministicJobs;
+import static com.asdasfa.jbs2bg.workbench.WorkbenchJobTestSupport.drain;
+import static com.asdasfa.jbs2bg.workbench.WorkbenchJobTestSupport.inlineJobs;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -15,11 +18,8 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
-import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.AbstractExecutorService;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
@@ -51,37 +51,6 @@ final class WorkbenchCloseCoordinatorTest {
     @TempDir
     Path temporaryDirectory;
 
-    /** Creates a deterministic manual-lane coordinator. */
-    private static JobCoordinator manualJobs(ManualExecutor worker, ManualExecutor publication) {
-        return new JobCoordinator(worker, publication, CLOCK,
-                (delay, action) -> () -> {
-                    // Deterministic close tests settle before prolonged cancellation feedback is relevant.
-                }, failure -> {
-            throw new AssertionError("Unexpected callback failure", failure);
-        });
-    }
-
-    /** Creates a deterministic inline worker + inline publication coordinator. */
-    private static JobCoordinator inlineJobs() {
-        return new JobCoordinator(new InlineExecutorService(), Runnable::run, CLOCK,
-                (delay, action) -> () -> {
-                    // Inline completion settles immediately without prolonged cancellation.
-                }, failure -> {
-            throw new AssertionError("Unexpected callback failure", failure);
-        });
-    }
-
-    /** Runs every queued publication-lane task until the manual executor is empty. */
-    private static void drain(ManualExecutor publication) {
-        while (true) {
-            try {
-                publication.runNext();
-            } catch (NoSuchElementException empty) {
-                return;
-            }
-        }
-    }
-
     /** Edits the standard Waist multiplier to make Settings dirty. */
     private static void editWaistMultiplier(SettingsFeature settingsFeature, String multiplier) {
         assertTrue(settingsFeature.dispatch(new SettingsFeature.EditEntry(
@@ -101,7 +70,7 @@ final class WorkbenchCloseCoordinatorTest {
     void dirtySettingsCloseCanBeCancelledBeforeDiscardClosesTheWindow() {
         WorkbenchTestEnvironment fixture = WorkbenchTestEnvironment.initialized(temporaryDirectory);
         assertTrue(fixture.startup().isSuccessful());
-        JobCoordinator jobs = inlineJobs();
+        JobCoordinator jobs = inlineJobs(CLOCK);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture.newSession(), jobs);
         SettingsFeature settingsFeature = new SettingsFeature(fixture.settings(), fixture.startup());
         SettingsJobRunner settingsJobs = new SettingsJobRunner(settingsFeature, fixture.settings(), jobs);
@@ -143,7 +112,7 @@ final class WorkbenchCloseCoordinatorTest {
         assertTrue(fixture.startup().isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
-        JobCoordinator jobs = manualJobs(worker, publication);
+        JobCoordinator jobs = deterministicJobs(worker, publication, CLOCK);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture.newSession(), jobs);
         flow.apply(SliderPresetEdits.create("Dirty Project"));
         SettingsFeature settingsFeature = new SettingsFeature(fixture.settings(), fixture.startup());
@@ -185,7 +154,7 @@ final class WorkbenchCloseCoordinatorTest {
     void dirtySettingsCloseSaveSurvivesInlineWorkerAndPublicationCompletion() {
         WorkbenchTestEnvironment fixture = WorkbenchTestEnvironment.initialized(temporaryDirectory);
         assertTrue(fixture.startup().isSuccessful());
-        JobCoordinator jobs = inlineJobs();
+        JobCoordinator jobs = inlineJobs(CLOCK);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture.newSession(), jobs);
         SettingsFeature settingsFeature = new SettingsFeature(fixture.settings(), fixture.startup());
         SettingsJobRunner settingsJobs = new SettingsJobRunner(settingsFeature, fixture.settings(), jobs);
@@ -213,7 +182,7 @@ final class WorkbenchCloseCoordinatorTest {
         assertTrue(fixture.startup().isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
-        JobCoordinator jobs = manualJobs(worker, publication);
+        JobCoordinator jobs = deterministicJobs(worker, publication, CLOCK);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture.newSession(), jobs);
         SettingsFeature settingsFeature = new SettingsFeature(fixture.settings(), fixture.startup());
         SettingsJobRunner settingsJobs = new SettingsJobRunner(settingsFeature, fixture.settings(), jobs);
@@ -249,7 +218,7 @@ final class WorkbenchCloseCoordinatorTest {
         assertTrue(fixture.startup().isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
-        JobCoordinator jobs = manualJobs(worker, publication);
+        JobCoordinator jobs = deterministicJobs(worker, publication, CLOCK);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture.newSession(), jobs);
         SettingsFeature settingsFeature = new SettingsFeature(fixture.settings(), fixture.startup());
         SettingsJobRunner settingsJobs = new SettingsJobRunner(settingsFeature, fixture.settings(), jobs);
@@ -295,7 +264,7 @@ final class WorkbenchCloseCoordinatorTest {
         assertTrue(fixture.startup().isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
-        JobCoordinator jobs = manualJobs(worker, publication);
+        JobCoordinator jobs = deterministicJobs(worker, publication, CLOCK);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture.newSession(), jobs);
         SettingsFeature settingsFeature = new SettingsFeature(fixture.settings(), fixture.startup());
         SettingsJobRunner settingsJobs = new SettingsJobRunner(settingsFeature, fixture.settings(), jobs);
@@ -352,7 +321,7 @@ final class WorkbenchCloseCoordinatorTest {
         assertTrue(fixture.startup().isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
-        JobCoordinator jobs = manualJobs(worker, publication);
+        JobCoordinator jobs = deterministicJobs(worker, publication, CLOCK);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture.newSession(), jobs);
         SettingsFeature settingsFeature = new SettingsFeature(fixture.settings(), fixture.startup());
         SettingsJobRunner settingsJobs = new SettingsJobRunner(settingsFeature, fixture.settings(), jobs);
@@ -385,12 +354,7 @@ final class WorkbenchCloseCoordinatorTest {
         WorkbenchTestEnvironment fixture = WorkbenchTestEnvironment.initialized(temporaryDirectory);
         assertTrue(fixture.startup().isSuccessful());
         ManualExecutor worker = new ManualExecutor();
-        JobCoordinator jobs = new JobCoordinator(worker, Runnable::run, CLOCK,
-                (delay, action) -> () -> {
-                    // Deterministic save settles before prolonged cancellation.
-                }, failure -> {
-            throw new AssertionError("Unexpected callback failure", failure);
-        });
+        JobCoordinator jobs = deterministicJobs(worker, Runnable::run, CLOCK);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture.newSession(), jobs);
         Path target = temporaryDirectory.resolve("close-after-save.jbs2bg").toAbsolutePath().normalize();
         WorkbenchProjectFlow.Effect chooser = flow.request(WorkbenchProjectFlow.Intent.SAVE_AS)
@@ -428,12 +392,7 @@ final class WorkbenchCloseCoordinatorTest {
         WorkbenchTestEnvironment fixture = WorkbenchTestEnvironment.initialized(temporaryDirectory);
         assertTrue(fixture.startup().isSuccessful());
         ManualExecutor worker = new ManualExecutor();
-        JobCoordinator jobs = new JobCoordinator(worker, Runnable::run, CLOCK,
-                (delay, action) -> () -> {
-                    // Both deterministic jobs settle before prolonged cancellation.
-                }, failure -> {
-            throw new AssertionError("Unexpected callback failure", failure);
-        });
+        JobCoordinator jobs = deterministicJobs(worker, Runnable::run, CLOCK);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture.newSession(), jobs);
         Path target = temporaryDirectory.resolve("active-job-close-save.jbs2bg").toAbsolutePath().normalize();
         WorkbenchProjectFlow.Effect chooser = flow.request(WorkbenchProjectFlow.Intent.SAVE_AS)
@@ -485,7 +444,7 @@ final class WorkbenchCloseCoordinatorTest {
         assertTrue(fixture.startup().isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
-        JobCoordinator jobs = manualJobs(worker, publication);
+        JobCoordinator jobs = deterministicJobs(worker, publication, CLOCK);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture.newSession(), jobs);
         flow.apply(SliderPresetEdits.create("Keep Open"));
         SettingsFeature settingsFeature = new SettingsFeature(fixture.settings(), fixture.startup());
@@ -530,7 +489,7 @@ final class WorkbenchCloseCoordinatorTest {
     void preferencePublicationNotifiesHostWithoutProjectRefreshWhilePairRefreshesProject() throws Exception {
         WorkbenchTestEnvironment fixture = WorkbenchTestEnvironment.initialized(temporaryDirectory);
         assertTrue(fixture.startup().isSuccessful());
-        JobCoordinator jobs = inlineJobs();
+        JobCoordinator jobs = inlineJobs(CLOCK);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture.newSession(), jobs);
         SettingsFeature settingsFeature = new SettingsFeature(fixture.settings(), fixture.startup());
         SettingsJobRunner settingsJobs = new SettingsJobRunner(settingsFeature, fixture.settings(), jobs);
@@ -564,7 +523,7 @@ final class WorkbenchCloseCoordinatorTest {
         assertTrue(fixture.startup().isSuccessful());
         ManualExecutor worker = new ManualExecutor();
         ManualExecutor publication = new ManualExecutor();
-        JobCoordinator jobs = manualJobs(worker, publication);
+        JobCoordinator jobs = deterministicJobs(worker, publication, CLOCK);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture.newSession(), jobs);
         flow.apply(SliderPresetEdits.create("Dirty Project"));
         SettingsFeature settingsFeature = new SettingsFeature(fixture.settings(), fixture.startup());
@@ -604,7 +563,7 @@ final class WorkbenchCloseCoordinatorTest {
     void dirtySettingsWithValidationErrorRestoresFocusAndStaysOpen() {
         WorkbenchTestEnvironment fixture = WorkbenchTestEnvironment.initialized(temporaryDirectory);
         assertTrue(fixture.startup().isSuccessful());
-        JobCoordinator jobs = inlineJobs();
+        JobCoordinator jobs = inlineJobs(CLOCK);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture.newSession(), jobs);
         SettingsFeature settingsFeature = new SettingsFeature(fixture.settings(), fixture.startup());
         SettingsJobRunner settingsJobs = new SettingsJobRunner(settingsFeature, fixture.settings(), jobs);
@@ -638,7 +597,7 @@ final class WorkbenchCloseCoordinatorTest {
     void finalCloseIsIdempotentAndCloseDetachesObserver() {
         WorkbenchTestEnvironment fixture = WorkbenchTestEnvironment.initialized(temporaryDirectory);
         assertTrue(fixture.startup().isSuccessful());
-        JobCoordinator jobs = inlineJobs();
+        JobCoordinator jobs = inlineJobs(CLOCK);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture.newSession(), jobs);
         SettingsFeature settingsFeature = new SettingsFeature(fixture.settings(), fixture.startup());
         SettingsJobRunner settingsJobs = new SettingsJobRunner(settingsFeature, fixture.settings(), jobs);
@@ -770,42 +729,6 @@ final class WorkbenchCloseCoordinatorTest {
         @Override
         public void closeWindow() {
             closeCount++;
-        }
-    }
-
-    /** Minimal inline ExecutorService for deterministic reentrancy coverage. */
-    private static final class InlineExecutorService extends AbstractExecutorService {
-        private boolean shutdown;
-
-        @Override
-        public void shutdown() {
-            shutdown = true;
-        }
-
-        @Override
-        public List<Runnable> shutdownNow() {
-            shutdown = true;
-            return List.of();
-        }
-
-        @Override
-        public boolean isShutdown() {
-            return shutdown;
-        }
-
-        @Override
-        public boolean isTerminated() {
-            return shutdown;
-        }
-
-        @Override
-        public boolean awaitTermination(long timeout, TimeUnit unit) {
-            return shutdown;
-        }
-
-        @Override
-        public void execute(Runnable command) {
-            command.run();
         }
     }
 }
