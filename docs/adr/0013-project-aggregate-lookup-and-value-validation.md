@@ -1,10 +1,15 @@
 ---
 status: accepted
 date: 2026-12-04
+amended: 2026-12-31
 supersedes: ADR-0002 only for keeping missing-target lookups and Settings-independent value validation outside Project and for ProjectFileLoader / double Project.from on Open
 ---
 
 # Project aggregate lookup, value validation parity, and single-pass Open
+
+> Amendment: `NpcMorphAssignmentEdits.addNpcs` and `Project.addNpcMorphAssignments` have now been retired in favor of
+> `ProjectSession.promoteNpcs` ([ADR-0006](0006-partial-success-npc-database-promotion.md)), completing the
+> edit-surface cleanup deferred in Considered options below. Every other decision in this ADR remains accepted.
 
 [ADR-0002](0002-project-aggregate-internal-seam.md) extracted the package-private immutable `Project` aggregate behind
 `ProjectSession` to own Project content, canonical ordering, and referential integrity, while leaving missing-target

@@ -7,8 +7,6 @@ import java.util.List;
  * catalog. Validation is performed atomically by {@link ProjectSession#apply(ProjectEdit)}.
  */
 public final class SliderPresetEdits {
-    private static final SliderPresetEdit CLEAR = new Clear();
-
     private SliderPresetEdits() {
     }
 
@@ -78,15 +76,6 @@ public final class SliderPresetEdits {
      */
     public static ProjectEdit deleteAll(List<String> names) {
         return new DeleteAll(names);
-    }
-
-    /**
-     * Requests removal of every Slider Preset from the active Project.
-     *
-     * @return the immutable clear request
-     */
-    public static ProjectEdit clear() {
-        return CLEAR;
     }
 
     /**
@@ -287,14 +276,6 @@ public final class SliderPresetEdits {
          */
         List<String> getNames() {
             return names;
-        }
-    }
-
-    /**
-     * Immutable clear request interpreted only by the ProjectSession module.
-     */
-    static final class Clear implements SliderPresetEdit {
-        private Clear() {
         }
     }
 

@@ -175,6 +175,31 @@ class Java25ToolchainGuardTest {
         }
     }
 
+    /**
+     * Asserts that at least one compiled production class exists under {@code packagePrefix} and that no
+     * constant-pool UTF-8 entry in those classes contains any token in {@code forbiddenTokens}.
+     */
+    private static void assertPackageConstantPoolExcludes(String packagePrefix, List<String> forbiddenTokens,
+            String emptyMessage, String violationMessage) throws IOException, URISyntaxException {
+        List<String> violations = new ArrayList<>();
+        Path classesRoot = productionClassesRoot();
+        int scannedClasses = 0;
+        for (Path classFile : productionClassFiles()) {
+            String relative = classesRoot.relativize(classFile).toString().replace('\\', '/');
+            if (!relative.startsWith(packagePrefix))
+                continue;
+            scannedClasses++;
+            for (String constant : readConstantPoolText(classFile)) {
+                for (String token : forbiddenTokens) {
+                    if (constant.contains(token))
+                        violations.add(relative + " -> " + constant);
+                }
+            }
+        }
+        assertTrue(scannedClasses > 0, emptyMessage);
+        assertEquals(List.of(), violations, violationMessage);
+    }
+
     @Test
     void jvmRunsOnJava25() {
         assertEquals(EXPECTED_JAVA_FEATURE, Runtime.version().feature(),
@@ -303,6 +328,18 @@ class Java25ToolchainGuardTest {
     }
 
     /**
+     * Presentation package bytecode remains completely independent from JavaFX.
+     */
+    @Test
+    void presentationPackageHasNoJavaFxConstantPoolReferences() throws IOException, URISyntaxException {
+        assertPackageConstantPoolExcludes(
+                "com/asdasfa/jbs2bg/presentation/",
+                List.of("javafx/"),
+                "expected compiled presentation classes under com/asdasfa/jbs2bg/presentation/",
+                "presentation package must remain JavaFX-free");
+    }
+
+    /**
      * Coordinator, Project operation context, and Workbench flow bytecode remain independent from JavaFX.
      */
     @Test
@@ -323,6 +360,25 @@ class Java25ToolchainGuardTest {
         }
         assertEquals(List.of(), violations,
                 "centralized job and Project operation seams must remain JavaFX-independent");
+    }
+
+    /**
+     * Filtering package bytecode stays a pure view/filtering seam independent of JavaFX, ProjectSession, and
+     * ProjectEdit types.
+     */
+    @Test
+    void filteringPackageHasNoJavaFxOrProjectEditConstantPoolReferences() throws IOException, URISyntaxException {
+        assertPackageConstantPoolExcludes(
+                "com/asdasfa/jbs2bg/filtering/",
+                List.of(
+                        "javafx/",
+                        "com/asdasfa/jbs2bg/project/ProjectSession",
+                        "com/asdasfa/jbs2bg/project/ProjectEdit",
+                        "com/asdasfa/jbs2bg/project/SliderPresetEdits",
+                        "com/asdasfa/jbs2bg/project/CustomMorphTargetEdits",
+                        "com/asdasfa/jbs2bg/project/NpcMorphAssignmentEdits"),
+                "expected compiled production classes under com/asdasfa/jbs2bg/filtering/",
+                "filtering package must remain free of JavaFX, ProjectSession, and ProjectEdit references");
     }
 
     @Test

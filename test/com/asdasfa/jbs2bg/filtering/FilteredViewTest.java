@@ -827,7 +827,7 @@ class FilteredViewTest {
     void seamExposesNoJavaFxOrVendoredFilteringTypes() {
         List<Class<?>> seam = Arrays.asList(FilterColumn.class, ColumnCriterion.class, SortKey.class,
                 SortDirection.class, VisibleSet.class, FilteredView.class, FilteredView.Builder.class,
-                NameIdentity.class, ProjectIdentities.class, NpcTableColumns.class, VisibleScopeCommands.class);
+                NameIdentity.class, ProjectIdentities.class);
         List<String> offenders = new ArrayList<>();
         for (Class<?> type : seam) {
             assertTrue(Modifier.isPublic(type.getModifiers()), type.getName());
