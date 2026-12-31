@@ -16,6 +16,7 @@ import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
+import java.util.OptionalInt;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -25,6 +26,11 @@ import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Test;
 
+import com.asdasfa.jbs2bg.project.DiagnosticSeverity;
+import com.asdasfa.jbs2bg.project.ProjectDiagnostic;
+import com.asdasfa.jbs2bg.project.ProjectLifecycleStatus;
+import com.asdasfa.jbs2bg.project.ProjectSnapshot;
+import com.asdasfa.jbs2bg.project.SourceLocation;
 import com.asdasfa.jbs2bg.testing.JavaFxFreeTypeGraph;
 import com.asdasfa.jbs2bg.testing.ManualExecutor;
 import com.asdasfa.jbs2bg.workbench.WorkbenchFeedback.ActivityRecord;
@@ -817,6 +823,161 @@ final class WorkbenchFeedbackCoordinatorTest {
         assertEquals("Save Project — Starting Save Project",
                 activeHost.lastJobSurface().projection().activeJob().orElseThrow().statusText());
         assertFalse(activeHost.lastJobSurface().projection().cancelControl().disabled());
+    }
+
+    /**
+     * Synchronous Project outcomes map every Intent (including null) and clean, non-error, and ERROR diagnostic
+     * frames (singular and plural) to exact InfoBar, Activity, and status projections.
+     */
+    @Test
+    void publishProjectOutcomeProjectsAllIntentsDiagnosticSeveritiesAndPluralization() {
+        ManualExecutor worker = new ManualExecutor();
+        ManualExecutor publication = new ManualExecutor();
+        JobCoordinator jobs = manualJobs(worker, publication);
+        WorkbenchFeedback feedback = new WorkbenchFeedback(CLOCK);
+        ScriptedFeedbackHost host = new ScriptedFeedbackHost();
+        WorkbenchFeedbackCoordinator coordinator = new WorkbenchFeedbackCoordinator(jobs, feedback, host);
+
+        assertThrows(NullPointerException.class,
+                () -> coordinator.publishProjectOutcome(WorkbenchProjectFlow.Intent.NEW, null));
+
+        // 1. Clean frames across every Intent value plus null.
+        record ExpectedIntent(WorkbenchProjectFlow.Intent intent, String operation, String completedText) {
+        }
+        List<ExpectedIntent> intents = List.of(
+                new ExpectedIntent(WorkbenchProjectFlow.Intent.NEW, "New Project", "New Project created"),
+                new ExpectedIntent(WorkbenchProjectFlow.Intent.OPEN, "Open Project", "Project opened"),
+                new ExpectedIntent(WorkbenchProjectFlow.Intent.SAVE, "Save Project", "Project saved"),
+                new ExpectedIntent(WorkbenchProjectFlow.Intent.SAVE_AS, "Save Project", "Project saved"),
+                new ExpectedIntent(WorkbenchProjectFlow.Intent.IMPORT_BODYSLIDE,
+                        "Import BodySlide Presets", "BodySlide presets imported"),
+                new ExpectedIntent(WorkbenchProjectFlow.Intent.CLOSE, "Close Project", "Project closed"),
+                new ExpectedIntent(null, "Project operation", "Project operation completed"));
+
+        long sequence = 1L;
+        for (ExpectedIntent expected : intents) {
+            int feedbackCountBefore = host.feedbackFrames().size();
+            coordinator.publishProjectOutcome(expected.intent(), projectFrame(sequence++, List.of()));
+
+            assertEquals(feedbackCountBefore + 1, host.feedbackFrames().size());
+            WorkbenchFeedback.Frame frame = host.feedbackFrames().getLast();
+            assertEquals(feedback.frame(), frame);
+            String expectedMessage = expected.completedText() + ".";
+            WorkbenchFeedback.InfoBar infoBar = frame.infoBar().orElseThrow();
+            assertEquals(Severity.SUCCESS, infoBar.severity());
+            assertEquals(expectedMessage, infoBar.message());
+            ActivityRecord activity = frame.activities().getLast();
+            assertEquals(expected.operation(), activity.operation());
+            assertEquals(Severity.SUCCESS, activity.severity());
+            assertEquals(Disposition.COMPLETED, activity.disposition());
+            assertEquals(expectedMessage, activity.message());
+            assertTrue(activity.jobDetails().isEmpty());
+            assertEquals(new WorkbenchFeedback.StatusProjection(Severity.SUCCESS, expectedMessage, "Completed"),
+                    frame.status());
+        }
+
+        // 2. Non-error diagnostics: singular (1 diagnostic) and plural (2 diagnostics), including INFO-only.
+        SourceLocation location = new SourceLocation(
+                Optional.empty(), Optional.empty(), OptionalInt.empty(), OptionalInt.empty());
+        ProjectDiagnostic warning1 = new ProjectDiagnostic(
+                "WARN_1", DiagnosticSeverity.WARNING, location, "First warning");
+        ProjectDiagnostic info1 = new ProjectDiagnostic(
+                "INFO_1", DiagnosticSeverity.INFO, location, "Informational note");
+        ProjectDiagnostic error1 = new ProjectDiagnostic(
+                "ERR_1", DiagnosticSeverity.ERROR, location, "First error");
+
+        coordinator.publishProjectOutcome(WorkbenchProjectFlow.Intent.OPEN,
+                projectFrame(sequence++, List.of(warning1)));
+        WorkbenchFeedback.Frame singleWarning = host.feedbackFrames().getLast();
+        assertEquals("Project opened with 1 diagnostic.", singleWarning.infoBar().orElseThrow().message());
+        assertEquals(Severity.WARNING, singleWarning.infoBar().orElseThrow().severity());
+        assertEquals("Open Project", singleWarning.activities().getLast().operation());
+        assertEquals(Disposition.COMPLETED_WITH_ISSUES, singleWarning.activities().getLast().disposition());
+        assertEquals(new WorkbenchFeedback.StatusProjection(
+                Severity.WARNING, "Project opened with 1 diagnostic.", "Completed with issues"),
+                singleWarning.status());
+
+        coordinator.publishProjectOutcome(WorkbenchProjectFlow.Intent.IMPORT_BODYSLIDE,
+                projectFrame(sequence++, List.of(warning1, info1)));
+        WorkbenchFeedback.Frame pluralWarnings = host.feedbackFrames().getLast();
+        assertEquals("BodySlide presets imported with 2 diagnostics.",
+                pluralWarnings.infoBar().orElseThrow().message());
+        assertEquals(Severity.WARNING, pluralWarnings.infoBar().orElseThrow().severity());
+        assertEquals("Import BodySlide Presets", pluralWarnings.activities().getLast().operation());
+        assertEquals(Disposition.COMPLETED_WITH_ISSUES, pluralWarnings.activities().getLast().disposition());
+
+        // 3. ERROR diagnostics: singular (1 diagnostic) and plural mixed (2 diagnostics), plus null intent.
+        coordinator.publishProjectOutcome(WorkbenchProjectFlow.Intent.SAVE_AS,
+                projectFrame(sequence++, List.of(error1)));
+        WorkbenchFeedback.Frame singleError = host.feedbackFrames().getLast();
+        assertEquals("Save Project failed with 1 diagnostic.", singleError.infoBar().orElseThrow().message());
+        assertEquals(Severity.FAILURE, singleError.infoBar().orElseThrow().severity());
+        assertEquals("Save Project", singleError.activities().getLast().operation());
+        assertEquals(Disposition.FAILED, singleError.activities().getLast().disposition());
+        assertEquals(new WorkbenchFeedback.StatusProjection(
+                Severity.FAILURE, "Save Project failed with 1 diagnostic.", "Failed"),
+                singleError.status());
+
+        coordinator.publishProjectOutcome(null, projectFrame(sequence++, List.of(warning1, error1)));
+        WorkbenchFeedback.Frame mixedError = host.feedbackFrames().getLast();
+        assertEquals("Project operation failed with 2 diagnostics.", mixedError.infoBar().orElseThrow().message());
+        assertEquals(Severity.FAILURE, mixedError.infoBar().orElseThrow().severity());
+        assertEquals("Project operation", mixedError.activities().getLast().operation());
+        assertEquals(Disposition.FAILED, mixedError.activities().getLast().disposition());
+    }
+
+    /**
+     * Synchronous Project cancellations publish INFORMATION/CANCELLED Activity and status without an InfoBar across
+     * every Intent value plus null.
+     */
+    @Test
+    void publishProjectCancellationPublishesActivityWithoutInfoBarForAllIntentsAndNull() {
+        ManualExecutor worker = new ManualExecutor();
+        ManualExecutor publication = new ManualExecutor();
+        JobCoordinator jobs = manualJobs(worker, publication);
+        WorkbenchFeedback feedback = new WorkbenchFeedback(CLOCK);
+        ScriptedFeedbackHost host = new ScriptedFeedbackHost();
+        WorkbenchFeedbackCoordinator coordinator = new WorkbenchFeedbackCoordinator(jobs, feedback, host);
+
+        record ExpectedCancellation(WorkbenchProjectFlow.Intent intent, String operation) {
+        }
+        List<ExpectedCancellation> intents = List.of(
+                new ExpectedCancellation(WorkbenchProjectFlow.Intent.NEW, "New Project"),
+                new ExpectedCancellation(WorkbenchProjectFlow.Intent.OPEN, "Open Project"),
+                new ExpectedCancellation(WorkbenchProjectFlow.Intent.SAVE, "Save Project"),
+                new ExpectedCancellation(WorkbenchProjectFlow.Intent.SAVE_AS, "Save Project"),
+                new ExpectedCancellation(WorkbenchProjectFlow.Intent.IMPORT_BODYSLIDE, "Import BodySlide Presets"),
+                new ExpectedCancellation(WorkbenchProjectFlow.Intent.CLOSE, "Close Project"),
+                new ExpectedCancellation(null, "Project operation"));
+
+        for (ExpectedCancellation expected : intents) {
+            // Seed an InfoBar first to verify publishActivity clears/omits the Workbench InfoBar on cancellation.
+            feedback.publish(new Notification("Seed", Severity.SUCCESS, "Seeded.", Disposition.COMPLETED));
+            int feedbackCountBefore = host.feedbackFrames().size();
+
+            coordinator.publishProjectCancellation(expected.intent());
+
+            assertEquals(feedbackCountBefore + 1, host.feedbackFrames().size());
+            WorkbenchFeedback.Frame frame = host.feedbackFrames().getLast();
+            assertEquals(feedback.frame(), frame);
+            assertTrue(frame.infoBar().isEmpty());
+            String expectedMessage = expected.operation() + " cancelled.";
+            ActivityRecord activity = frame.activities().getLast();
+            assertEquals(expected.operation(), activity.operation());
+            assertEquals(Severity.INFORMATION, activity.severity());
+            assertEquals(Disposition.CANCELLED, activity.disposition());
+            assertEquals(expectedMessage, activity.message());
+            assertTrue(activity.jobDetails().isEmpty());
+            assertEquals(new WorkbenchFeedback.StatusProjection(
+                    Severity.INFORMATION, expectedMessage, "Cancelled"), frame.status());
+        }
+    }
+
+    /** Builds a minimal real Project frame carrying the supplied diagnostics. */
+    private static WorkbenchProjectFlow.Frame projectFrame(long sequence, List<ProjectDiagnostic> diagnostics) {
+        ProjectSnapshot snapshot = new ProjectSnapshot(
+                List.of(), List.of(), List.of(), Optional.empty(), false, ProjectLifecycleStatus.UNTITLED);
+        return new WorkbenchProjectFlow.Frame(sequence, 1L, snapshot, diagnostics, "BS2BG Preview", false);
     }
 
     /** One recorded renderJobSurface invocation paired with the committed JobCoordinator frame. */

@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-10-14
-superseded-by: ADR-0010 (window-close/shutdown coordination and SettingsShellPort) and ADR-0012 (WorkbenchContext Project/reset/operation slots, type-sniffed diagnostics arbitration, and ShellPort.projectChanged); per-Area FXML modules, single-writer controls, WorkbenchContext fan-out, and contract isolation remain accepted
+superseded-by: ADR-0010 (window-close/shutdown coordination and SettingsShellPort), ADR-0012 (WorkbenchContext Project/reset/operation slots, type-sniffed diagnostics arbitration, and ShellPort.projectChanged), and ADR-0015 (shell job-to-feedback, Activity retry, failure-dialog dispatch, and synchronous Project feedback coordination); per-Area FXML modules, single-writer controls, WorkbenchContext fan-out, and contract isolation remain accepted
 ---
 
 # Workbench Areas as per-Area FXML modules under a shell
@@ -18,6 +18,13 @@ superseded-by: ADR-0010 (window-close/shutdown coordination and SettingsShellPor
 > carries monotonic `replacementGeneration`, `WorkbenchContext` narrows to the three availability booleans,
 > `WorkbenchFeature.DiagnosticsScope` replaces `WorkbenchController.DiagnosticsOwner` type sniffing through
 > `DispatchPipeline.ProjectChrome.render(long, DiagnosticsScope)`, and `ShellPort.projectChanged` was deleted.
+>
+> Shell job-to-feedback, Activity retry, failure-dialog dispatch, and synchronous Project feedback coordination have
+> been superseded by
+> [ADR-0015](0015-workbench-feedback-coordinator-and-single-render-job-frames.md): terminal-attempt deduplication,
+> single-render terminal `JobCoordinator.Frame` projection, single-source retry eligibility and unified refusal
+> reporting, failure-dialog dispatch, and synchronous Project outcome/cancellation feedback moved behind
+> `WorkbenchFeedbackCoordinator` and its narrow `Host` port, and dead `WorkbenchFeedback.publishDetailed` was retired.
 >
 > Every other decision below — per-Area FXML modules with `AreaPanes` and `AreaLoader`, single-writer controls,
 > `WorkbenchContext` fan-out, and `WorkbenchContractDependencyTest` keeping contract types free of Area packages —

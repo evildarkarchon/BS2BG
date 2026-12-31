@@ -13,7 +13,6 @@ import com.asdasfa.jbs2bg.data.Settings;
 import com.asdasfa.jbs2bg.presentation.ProjectDiagnosticFormatter;
 import com.asdasfa.jbs2bg.project.NpcMorphAssignmentIdentity;
 import com.asdasfa.jbs2bg.project.ProjectDiagnostic;
-import com.asdasfa.jbs2bg.project.DiagnosticSeverity;
 import com.asdasfa.jbs2bg.workbench.morphs.MorphsArea;
 import com.asdasfa.jbs2bg.workbench.morphs.MorphsFeature;
 import com.asdasfa.jbs2bg.workbench.npcdatabase.NpcDatabaseFeature;
@@ -153,7 +152,7 @@ public final class WorkbenchController {
     private SettingsJobRunner settingsJobs;
     // Owns window close, active-job shutdown waiting, dirty-Settings close continuations, and deferred refreshes.
     private WorkbenchCloseCoordinator closeCoordinator;
-    // Owns job-to-feedback projection, terminal deduplication, Activity retry, and failure-dialog coordination.
+    // Owns job-to-feedback projection, terminal deduplication, Activity retry, failure dialogs, and Project feedback.
     private WorkbenchFeedbackCoordinator feedbackCoordinator;
     // The one Settings store from the attach environment; features read it, only Settings effects publish to it.
     private Settings settings;
@@ -199,29 +198,6 @@ public final class WorkbenchController {
     private static void configureSemanticIcon(ToggleButton button, IconKey key, String shortcut) {
         button.setGraphic(SemanticIcons.create(key, true));
         button.setAccessibleHelp("Semantic icon: " + key.accessibleName() + ". Keyboard shortcut: " + shortcut + ".");
-    }
-
-    /**
-     * Returns the one stable Activity name and terminal sentence fragment for a Project command.
-     */
-    private static OperationDescription operationDescription(WorkbenchProjectFlow.Intent intent) {
-        if (intent == null)
-            return new OperationDescription("Project operation", "Project operation completed");
-        return switch (intent) {
-            case NEW -> new OperationDescription("New Project", "New Project created");
-            case OPEN -> new OperationDescription("Open Project", "Project opened");
-            case SAVE, SAVE_AS -> new OperationDescription("Save Project", "Project saved");
-            case IMPORT_BODYSLIDE -> new OperationDescription("Import BodySlide Presets",
-                    "BodySlide presets imported");
-            case CLOSE -> new OperationDescription("Close Project", "Project closed");
-        };
-    }
-
-    /**
-     * Pluralizes the stable diagnostic count used by InfoBar, Activity, and status projections.
-     */
-    private static String diagnosticSummary(long count) {
-        return count + (count == 1 ? " diagnostic" : " diagnostics");
     }
 
     /**
@@ -1180,7 +1156,7 @@ public final class WorkbenchController {
                     && current.frame().sequence() != renderedProjectSequence;
             render(current.frame());
             if (publishFeedback)
-                publishProjectFeedback(intent, current.frame());
+                feedbackCoordinator.publishProjectOutcome(intent, current.frame());
             if (current.effect().isEmpty()) {
                 if (returnTarget != null)
                     requestFocus(returnTarget);
@@ -1209,17 +1185,9 @@ public final class WorkbenchController {
                         "CLOSE_WINDOW returns before completing platform effects");
             };
             if (response.kind() == WorkbenchProjectFlow.ResponseKind.CANCELLED)
-                publishProjectCancellation(intent);
+                feedbackCoordinator.publishProjectCancellation(intent);
             current = projectFlow.respond(effect.token(), response);
         }
-    }
-
-    /** Publishes an accepted chooser or confirmation cancellation without inventing a Project publication. */
-    private void publishProjectCancellation(WorkbenchProjectFlow.Intent intent) {
-        OperationDescription operation = operationDescription(intent);
-        renderFeedback(feedback.publishActivity(new WorkbenchFeedback.Notification(
-                operation.name(), WorkbenchFeedback.Severity.INFORMATION,
-                operation.name() + " cancelled.", WorkbenchFeedback.Disposition.CANCELLED)));
     }
 
     /**
@@ -1294,34 +1262,6 @@ public final class WorkbenchController {
     }
 
     /**
-     * Publishes one Project outcome with validation/failure distinctions and a truthful terminal disposition.
-     */
-    private void publishProjectFeedback(WorkbenchProjectFlow.Intent intent, WorkbenchProjectFlow.Frame frame) {
-        OperationDescription operation = operationDescription(intent);
-        long diagnosticCount = frame.diagnostics().size();
-        boolean failed = frame.diagnostics().stream()
-                .anyMatch(diagnostic -> diagnostic.getSeverity() == DiagnosticSeverity.ERROR);
-        WorkbenchFeedback.Severity severity;
-        WorkbenchFeedback.Disposition disposition;
-        String message;
-        if (failed) {
-            severity = WorkbenchFeedback.Severity.FAILURE;
-            disposition = WorkbenchFeedback.Disposition.FAILED;
-            message = operation.name() + " failed with " + diagnosticSummary(diagnosticCount) + ".";
-        } else if (diagnosticCount > 0) {
-            severity = WorkbenchFeedback.Severity.WARNING;
-            disposition = WorkbenchFeedback.Disposition.COMPLETED_WITH_ISSUES;
-            message = operation.completedText() + " with " + diagnosticSummary(diagnosticCount) + ".";
-        } else {
-            severity = WorkbenchFeedback.Severity.SUCCESS;
-            disposition = WorkbenchFeedback.Disposition.COMPLETED;
-            message = operation.completedText() + ".";
-        }
-        renderFeedback(feedback.publish(new WorkbenchFeedback.Notification(
-                operation.name(), severity, message, disposition)));
-    }
-
-    /**
      * Renders one committed feedback frame without requesting focus or replaying any platform effect.
      */
     private void renderFeedback(WorkbenchFeedback.Frame frame) {
@@ -1352,17 +1292,6 @@ public final class WorkbenchController {
         UiaListHelper.setKeyedChildIfChanged(statusIconHost.getChildren(), status.severity().icon(),
                 icon -> SemanticIcons.create(icon, true));
         SeverityStyle.apply(statusText, status.severity());
-    }
-
-    /**
-     * Typed user-facing operation wording kept together so Activity and terminal summaries cannot drift.
-     */
-    private record OperationDescription(String name, String completedText) {
-        /** Rejects incomplete wording values used by user-facing feedback projections. */
-        private OperationDescription {
-            Objects.requireNonNull(name, "name");
-            Objects.requireNonNull(completedText, "completedText");
-        }
     }
 
     /**

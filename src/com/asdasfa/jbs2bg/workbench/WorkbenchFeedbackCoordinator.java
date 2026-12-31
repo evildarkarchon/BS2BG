@@ -4,12 +4,13 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
 
+import com.asdasfa.jbs2bg.project.DiagnosticSeverity;
 import com.asdasfa.jbs2bg.workbench.jobs.JobCoordinator;
 
 /**
  * Coordinates Workbench job-to-feedback projection, terminal-attempt deduplication, Activity selection tracking,
- * single-source retry eligibility and refusal reporting, and failure-dialog dispatch behind a narrow {@link Host}
- * port.
+ * single-source retry eligibility and refusal reporting, failure-dialog dispatch, and synchronous Project outcome and
+ * cancellation feedback behind a narrow {@link Host} port.
  * <p>
  * Completely JavaFX-free and free of Area-package references; every method executes on the serialized
  * presentation/publication lane and is not thread-safe across lanes.
@@ -95,6 +96,53 @@ public final class WorkbenchFeedbackCoordinator {
         JobCoordinator.AttemptId attemptId = new JobCoordinator.AttemptId(
                 selectedActivity.jobDetails().orElseThrow().attemptId());
         retryAttempt(attemptId, selectedActivity.operation());
+    }
+
+    /**
+     * Publishes one synchronous Project outcome with validation/failure distinctions and a truthful terminal
+     * disposition across InfoBar, durable Activity, and status.
+     *
+     * @param intent Project intent that produced {@code frame}, or {@code null} for an unspecified Project operation
+     * @param frame  committed Project frame whose diagnostics determine severity, disposition, and message wording
+     * @throws NullPointerException when {@code frame} is null
+     */
+    public void publishProjectOutcome(WorkbenchProjectFlow.Intent intent, WorkbenchProjectFlow.Frame frame) {
+        Objects.requireNonNull(frame, "frame");
+        OperationDescription operation = operationDescription(intent);
+        long diagnosticCount = frame.diagnostics().size();
+        boolean failed = frame.diagnostics().stream()
+                .anyMatch(diagnostic -> diagnostic.getSeverity() == DiagnosticSeverity.ERROR);
+        WorkbenchFeedback.Severity severity;
+        WorkbenchFeedback.Disposition disposition;
+        String message;
+        if (failed) {
+            severity = WorkbenchFeedback.Severity.FAILURE;
+            disposition = WorkbenchFeedback.Disposition.FAILED;
+            message = operation.name() + " failed with " + diagnosticSummary(diagnosticCount) + ".";
+        } else if (diagnosticCount > 0) {
+            severity = WorkbenchFeedback.Severity.WARNING;
+            disposition = WorkbenchFeedback.Disposition.COMPLETED_WITH_ISSUES;
+            message = operation.completedText() + " with " + diagnosticSummary(diagnosticCount) + ".";
+        } else {
+            severity = WorkbenchFeedback.Severity.SUCCESS;
+            disposition = WorkbenchFeedback.Disposition.COMPLETED;
+            message = operation.completedText() + ".";
+        }
+        host.renderFeedback(feedback.publish(new WorkbenchFeedback.Notification(
+                operation.name(), severity, message, disposition)));
+    }
+
+    /**
+     * Publishes an accepted chooser or confirmation cancellation to durable Activity and status without creating a
+     * Workbench InfoBar or inventing a Project publication.
+     *
+     * @param intent cancelled Project intent, or {@code null} for an unspecified Project operation
+     */
+    public void publishProjectCancellation(WorkbenchProjectFlow.Intent intent) {
+        OperationDescription operation = operationDescription(intent);
+        host.renderFeedback(feedback.publishActivity(new WorkbenchFeedback.Notification(
+                operation.name(), WorkbenchFeedback.Severity.INFORMATION,
+                operation.name() + " cancelled.", WorkbenchFeedback.Disposition.CANCELLED)));
     }
 
     /** Publishes one newly settled terminal attempt and presents a failure modal only on FAILED. */
@@ -337,7 +385,35 @@ public final class WorkbenchFeedbackCoordinator {
         }
     }
 
+    /** Returns the one stable Activity name and terminal sentence fragment for a Project command. */
+    private static OperationDescription operationDescription(WorkbenchProjectFlow.Intent intent) {
+        if (intent == null)
+            return new OperationDescription("Project operation", "Project operation completed");
+        return switch (intent) {
+            case NEW -> new OperationDescription("New Project", "New Project created");
+            case OPEN -> new OperationDescription("Open Project", "Project opened");
+            case SAVE, SAVE_AS -> new OperationDescription("Save Project", "Project saved");
+            case IMPORT_BODYSLIDE -> new OperationDescription("Import BodySlide Presets",
+                    "BodySlide presets imported");
+            case CLOSE -> new OperationDescription("Close Project", "Project closed");
+        };
+    }
+
+    /** Pluralizes the stable diagnostic count used by InfoBar, Activity, and status projections. */
+    private static String diagnosticSummary(long count) {
+        return count + (count == 1 ? " diagnostic" : " diagnostics");
+    }
+
     /** Terminal lifecycle mapping to durable feedback severity and disposition. */
     private record TerminalOutcome(WorkbenchFeedback.Severity severity, WorkbenchFeedback.Disposition disposition) {
+    }
+
+    /** Typed user-facing operation wording kept together so Activity and terminal summaries cannot drift. */
+    private record OperationDescription(String name, String completedText) {
+        /** Rejects incomplete wording values used by user-facing feedback projections. */
+        private OperationDescription {
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(completedText, "completedText");
+        }
     }
 }
