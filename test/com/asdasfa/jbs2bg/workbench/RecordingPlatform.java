@@ -13,7 +13,9 @@ import javafx.stage.Stage;
  * Workbench tests and the {@link ModuleTest} fixture, so its scripting methods are public.
  */
 public final class RecordingPlatform implements WorkbenchPlatform {
-    private final Deque<WorkbenchProjectFlow.Response> responses = new ArrayDeque<>();
+    private final Deque<Optional<Path>> openProjectResponses = new ArrayDeque<>();
+    private final Deque<Optional<Path>> saveProjectResponses = new ArrayDeque<>();
+    private final Deque<Optional<List<Path>>> bodySlideSourceResponses = new ArrayDeque<>();
     private final Deque<WorkbenchFeedback.DialogAction> confirmationResponses = new ArrayDeque<>();
     private final Deque<WorkbenchFeedback.DialogAction> failureResponses = new ArrayDeque<>();
     private final Deque<Runnable> failureHooks = new ArrayDeque<>();
@@ -26,15 +28,23 @@ public final class RecordingPlatform implements WorkbenchPlatform {
     WorkbenchFeedback.DialogSpec failureSpec;
     int closeCount;
 
-    /**
-     * Adds the next chooser or confirmation result.
-     */
-    public void respondWith(WorkbenchProjectFlow.Response response) {
-        responses.addLast(response);
+    /** Adds the next Open Project file-chooser result. */
+    public void respondOpenProjectWith(Optional<Path> response) {
+        openProjectResponses.addLast(response);
+    }
+
+    /** Adds the next Save Project file-chooser result. */
+    public void respondSaveProjectWith(Optional<Path> response) {
+        saveProjectResponses.addLast(response);
+    }
+
+    /** Adds the next BodySlide Slider Preset multi-file chooser result. */
+    public void respondBodySlideSourcesWith(Optional<List<Path>> response) {
+        bodySlideSourceResponses.addLast(response);
     }
 
     /**
-     * Adds the next destructive feature confirmation action.
+     * Adds the next destructive confirmation action across Project, Settings, and Areas.
      */
     public void respondConfirmationWith(WorkbenchFeedback.DialogAction action) {
         confirmationResponses.addLast(action);
@@ -61,6 +71,24 @@ public final class RecordingPlatform implements WorkbenchPlatform {
         npcSourceResponses.addLast(response);
     }
 
+    /** Returns the next scripted Open Project path. */
+    @Override
+    public Optional<Path> chooseOpenProject(Stage owner) {
+        return openProjectResponses.removeFirst();
+    }
+
+    /** Returns the next scripted Save Project path. */
+    @Override
+    public Optional<Path> chooseSaveProject(Stage owner) {
+        return saveProjectResponses.removeFirst();
+    }
+
+    /** Returns the next scripted BodySlide Slider Preset source selection. */
+    @Override
+    public Optional<List<Path>> chooseBodySlideSources(Stage owner) {
+        return bodySlideSourceResponses.removeFirst();
+    }
+
     /** Returns the next scripted NPC Database source selection. */
     @Override
     public Optional<List<Path>> chooseNpcSources(Stage owner) {
@@ -68,15 +96,8 @@ public final class RecordingPlatform implements WorkbenchPlatform {
     }
 
     /**
-     * Returns the next scripted real-platform result.
-     */
-    @Override
-    public WorkbenchProjectFlow.Response complete(WorkbenchProjectFlow.Effect effect, Stage owner) {
-        return responses.removeFirst();
-    }
-
-    /**
-     * Records the offered confirmation specification and returns the next scripted destructive feature confirmation.
+     * Records the offered confirmation specification and returns the next scripted destructive confirmation across
+     * Project, Settings, and Areas.
      */
     @Override
     public WorkbenchFeedback.DialogAction completeConfirmation(WorkbenchFeedback.DialogSpec spec, Stage owner) {
@@ -85,7 +106,7 @@ public final class RecordingPlatform implements WorkbenchPlatform {
     }
 
     /**
-     * Lists the destructive confirmation specifications offered so far for module tests outside this package.
+     * Lists the destructive confirmation specifications offered so far across Project, Settings, and Areas.
      *
      * @return every confirmation dialog specification presented so far, oldest first
      */

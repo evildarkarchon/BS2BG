@@ -305,26 +305,27 @@ class DispatchPipelineTest {
         assertThrows(NullPointerException.class, () -> shared.combine(null));
     }
 
-    /** Failure dialogs and richer platform completions use the same publish → complete → answer round-trip. */
+    /** Direct failure and confirmation round-trips publish the pending dialog before completion and clear it after. */
     @Test
-    void failureAndPlatformRoundTripsPublishAndAnswerThePendingDialog() {
+    void failureAndConfirmationRoundTripsPublishAndAnswerThePendingDialog() {
         dialogs.failures.add(WorkbenchFeedback.DialogAction.RETRY);
+        dialogs.confirmations.add(WorkbenchFeedback.DialogAction.DISCARD);
         WorkbenchFeedback.DialogSpec failure = WorkbenchFeedback.DialogSpec.failure(
                 "Save Settings failed", "Settings could not be saved.", "disk full", true);
+        WorkbenchFeedback.DialogSpec confirmation = WorkbenchFeedback.DialogSpec.unsavedClose(
+                "Save changes before closing?", "Closing now would discard unsaved Project changes.");
 
         assertEquals(WorkbenchFeedback.DialogAction.RETRY, pipeline.fail(failure));
-        String completed = pipeline.roundTrip(WorkbenchFeedback.DialogSpec.unsavedClose(
-                        "Save changes?", "Closing would discard unsaved Project changes."),
-                () -> {
-                    log.add("platform pending=" + feedback.frame().pendingDialog().isPresent());
-                    return "discarded";
-                }, result -> WorkbenchFeedback.DialogAction.DISCARD);
+        assertEquals(WorkbenchFeedback.DialogAction.DISCARD, pipeline.confirm(confirmation));
 
-        assertEquals("discarded", completed);
-        assertEquals(List.of("fail Save Settings failed pending=true", "platform pending=true"), log);
+        assertEquals(List.of("fail Save Settings failed pending=true",
+                "confirm Save changes before closing? pending=true"), log);
         assertEquals(4, renderedFeedback.size());
+        assertEquals(failure, renderedFeedback.get(0).pendingDialog().orElseThrow().spec());
         assertTrue(renderedFeedback.get(1).pendingDialog().isEmpty());
+        assertEquals(confirmation, renderedFeedback.get(2).pendingDialog().orElseThrow().spec());
         assertTrue(renderedFeedback.get(3).pendingDialog().isEmpty());
+        assertTrue(feedback.frame().pendingDialog().isEmpty());
     }
 
     /** Builds callbacks that log renders and reports and realize every effect as already handled. */

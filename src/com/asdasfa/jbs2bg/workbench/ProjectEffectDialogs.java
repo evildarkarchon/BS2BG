@@ -4,9 +4,11 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * Pure mapping between Project platform effects and the typed confirmation dialogs that complete them. The shell's
- * Project effect loop uses it to publish the pending dialog before the platform answers, and the JavaFX platform
- * uses the same specs to show the native dialog.
+ * Pure mapping between Project confirmation effects and the typed confirmation dialogs that complete them. The shell's
+ * Project effect loop uses {@link #spec(WorkbenchProjectFlow.EffectKind)} to route confirmations through
+ * {@link DispatchPipeline#confirm(WorkbenchFeedback.DialogSpec)} and
+ * {@link #response(WorkbenchProjectFlow.EffectKind, WorkbenchFeedback.DialogAction)} to translate the chosen dialog
+ * action once into a {@link WorkbenchProjectFlow.Response}.
  */
 final class ProjectEffectDialogs {
 
@@ -33,20 +35,36 @@ final class ProjectEffectDialogs {
     }
 
     /**
-     * Reads a Project confirmation response back as the dialog action the user chose, so the pending dialog can be
-     * answered in the feedback model.
+     * Translates one chosen confirmation dialog action into the corresponding Project-flow response, enforcing the
+     * exact action contract of {@link #spec(WorkbenchProjectFlow.EffectKind)}.
      *
-     * @param response response the platform returned for a confirmation effect
-     * @return the chosen Save, Discard, or Cancel action
-     * @throws IllegalArgumentException when the response carries a chooser path instead of a confirmation answer
+     * @param kind   Project confirmation effect kind
+     * @param action dialog action returned by the confirmation modal
+     * @return ordinary Project-flow confirmation response
+     * @throws NullPointerException     when {@code kind} or {@code action} is null
+     * @throws IllegalArgumentException when {@code kind} is not a confirmation effect or {@code action} is not
+     *                                  offered by {@code kind}
      */
-    static WorkbenchFeedback.DialogAction answer(WorkbenchProjectFlow.Response response) {
-        return switch (Objects.requireNonNull(response, "response").kind()) {
-            case SAVE -> WorkbenchFeedback.DialogAction.SAVE;
-            case DISCARD -> WorkbenchFeedback.DialogAction.DISCARD;
-            case CANCELLED -> WorkbenchFeedback.DialogAction.CANCEL;
-            case PATH_SELECTED, PATHS_SELECTED -> throw new IllegalArgumentException(
-                    "A Project confirmation cannot return a selected path");
+    static WorkbenchProjectFlow.Response response(WorkbenchProjectFlow.EffectKind kind,
+                                                  WorkbenchFeedback.DialogAction action) {
+        Objects.requireNonNull(kind, "kind");
+        Objects.requireNonNull(action, "action");
+        return switch (kind) {
+            case CONFIRM_NEW, CONFIRM_OPEN -> switch (action) {
+                case DISCARD -> WorkbenchProjectFlow.Response.discard();
+                case CANCEL -> WorkbenchProjectFlow.Response.cancelled();
+                case SAVE, CLOSE, COPY_DETAILS, RETRY, REMOVE, CLEAR -> throw new IllegalArgumentException(
+                        action + " is not a valid confirmation action for " + kind);
+            };
+            case CONFIRM_CLOSE -> switch (action) {
+                case SAVE -> WorkbenchProjectFlow.Response.save();
+                case DISCARD -> WorkbenchProjectFlow.Response.discard();
+                case CANCEL -> WorkbenchProjectFlow.Response.cancelled();
+                case CLOSE, COPY_DETAILS, RETRY, REMOVE, CLEAR -> throw new IllegalArgumentException(
+                        action + " is not a valid confirmation action for " + kind);
+            };
+            case CHOOSE_OPEN_PATH, CHOOSE_SAVE_PATH, CHOOSE_BODYSLIDE_SOURCES, CLOSE_WINDOW ->
+                    throw new IllegalArgumentException(kind + " is not a Project confirmation effect");
         };
     }
 }

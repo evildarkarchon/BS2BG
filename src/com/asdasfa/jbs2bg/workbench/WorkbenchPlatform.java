@@ -7,8 +7,8 @@ import java.util.Optional;
 import javafx.stage.Stage;
 
 /**
- * Platform seam for modal chooser/confirmation effects and final window closure. It is public because the shell
- * constructor-injects it into modules in the feature subpackages (first the Output drawer).
+ * Platform seam for native file choosers, clipboard export, modal confirmation and failure dialogs, and final window
+ * closure. It is public because the shell constructor-injects it into modules in the feature subpackages.
  */
 public interface WorkbenchPlatform {
 
@@ -20,6 +20,36 @@ public interface WorkbenchPlatform {
      */
     default boolean copyOutputText(String text) {
         return false;
+    }
+
+    /**
+     * Chooses one existing Project file to open.
+     *
+     * @param owner owning application window
+     * @return selected Project file, or empty when dismissed
+     */
+    default Optional<Path> chooseOpenProject(Stage owner) {
+        return Optional.empty();
+    }
+
+    /**
+     * Chooses one destination file for Save or Save As of a Project.
+     *
+     * @param owner owning application window
+     * @return selected Project destination with canonical extension completion, or empty when dismissed
+     */
+    default Optional<Path> chooseSaveProject(Stage owner) {
+        return Optional.empty();
+    }
+
+    /**
+     * Chooses ordered BodySlide Slider Preset XML files to import into the active Project.
+     *
+     * @param owner owning application window
+     * @return selected files in chooser order, or empty when dismissed
+     */
+    default Optional<List<Path>> chooseBodySlideSources(Stage owner) {
+        return Optional.empty();
     }
 
     /**
@@ -54,15 +84,6 @@ public interface WorkbenchPlatform {
     }
 
     /**
-     * Completes one tokenized chooser or confirmation effect.
-     *
-     * @param effect pending Workbench effect
-     * @param owner  owning application window
-     * @return the user's immutable response
-     */
-    WorkbenchProjectFlow.Response complete(WorkbenchProjectFlow.Effect effect, Stage owner);
-
-    /**
      * Completes one typed job-failure dialog that may offer Retry.
      *
      * @param spec  failure-only dialog specification
@@ -74,11 +95,12 @@ public interface WorkbenchPlatform {
     }
 
     /**
-     * Completes one typed destructive feature confirmation after durable pending-dialog state is published.
+     * Completes one typed destructive confirmation across Project, Settings, and Areas after durable pending-dialog
+     * state is published.
      *
      * @param spec  destructive confirmation specification
      * @param owner owning application window
-     * @return selected REMOVE, CLEAR, or CANCEL action
+     * @return selected SAVE, DISCARD, REMOVE, CLEAR, or CANCEL action
      */
     default WorkbenchFeedback.DialogAction completeConfirmation(WorkbenchFeedback.DialogSpec spec, Stage owner) {
         return WorkbenchFeedback.DialogAction.CANCEL;

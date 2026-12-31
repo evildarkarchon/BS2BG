@@ -249,7 +249,7 @@ class WorkbenchControllerTest {
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session, jobs);
         RecordingPlatform platform = new RecordingPlatform();
         platform.respondNpcSourcesWith(Optional.of(List.of(npcSource)));
-        platform.respondWith(WorkbenchProjectFlow.Response.selectedSources(List.of(presetSource)));
+        platform.respondBodySlideSourcesWith(Optional.of(List.of(presetSource)));
         FxTestToolkit.runOnFxThread(() -> {
             FXMLLoader loader = new FXMLLoader(Main.class.getResource("workbench.fxml"));
             Parent root = loader.load();
@@ -307,7 +307,7 @@ class WorkbenchControllerTest {
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session, jobs);
         RecordingPlatform platform = new RecordingPlatform();
         platform.respondNpcSourcesWith(Optional.of(List.of(npcSource)));
-        platform.respondWith(WorkbenchProjectFlow.Response.selectedSources(List.of(presetSource)));
+        platform.respondBodySlideSourcesWith(Optional.of(List.of(presetSource)));
         FxTestToolkit.runOnFxThread(() -> {
             FXMLLoader loader = new FXMLLoader(Main.class.getResource("workbench.fxml"));
             Parent root = loader.load();
@@ -517,7 +517,7 @@ class WorkbenchControllerTest {
         RecordingPlatform platform = new RecordingPlatform();
         platform.respondNpcSourcesWith(Optional.of(List.of(first)));
         platform.respondNpcSourcesWith(Optional.of(List.of(cancelled)));
-        platform.respondWith(WorkbenchProjectFlow.Response.discard());
+        platform.respondConfirmationWith(WorkbenchFeedback.DialogAction.DISCARD);
         FxTestToolkit.runOnFxThread(() -> {
             FXMLLoader loader = new FXMLLoader(Main.class.getResource("workbench.fxml"));
             Parent root = loader.load();
@@ -554,6 +554,9 @@ class WorkbenchControllerTest {
                 sources.getSelectionModel().selectFirst();
 
                 ((MenuItem) loader.getNamespace().get("newProjectMenuItem")).fire();
+                assertEquals(List.of(WorkbenchFeedback.DialogSpec.destructiveConfirmation(
+                        "Create a new Project?", "The current Project has unsaved changes.")),
+                        platform.confirmationSpecs());
                 assertEquals(List.of("Alpha"), catalog.getItems().stream().map(NPC::getName).toList());
                 assertNull(catalog.getSelectionModel().getSelectedItem());
                 assertNull(sources.getSelectionModel().getSelectedItem());
@@ -677,7 +680,7 @@ class WorkbenchControllerTest {
         flow.apply(SliderPresetEdits.create("Alpha"));
         flow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "Lydia01", "NordRace", "000001"));
         RecordingPlatform platform = new RecordingPlatform();
-        platform.respondWith(WorkbenchProjectFlow.Response.selectedSources(List.of(source)));
+        platform.respondBodySlideSourcesWith(Optional.of(List.of(source)));
         FxTestToolkit.runOnFxThread(() -> {
             FXMLLoader loader = new FXMLLoader(Main.class.getResource("workbench.fxml"));
             Parent root = loader.load();
@@ -1385,10 +1388,13 @@ class WorkbenchControllerTest {
                 assertEquals(1, flow.frame().snapshot().getSliderPresets().size(), "the Templates edit publishes");
 
                 // The edits left the Project dirty, so Open first asks to discard it.
-                platform.respondWith(WorkbenchProjectFlow.Response.discard());
-                platform.respondWith(WorkbenchProjectFlow.Response.selected(malformed));
+                platform.respondConfirmationWith(WorkbenchFeedback.DialogAction.DISCARD);
+                platform.respondOpenProjectWith(Optional.of(malformed));
                 ((MenuItem) loader.getNamespace().get("openProjectMenuItem")).fire();
 
+                assertEquals(List.of(WorkbenchFeedback.DialogSpec.destructiveConfirmation(
+                        "Open another Project?", "The current Project has unsaved changes.")),
+                        platform.confirmationSpecs());
                 assertTrue(((TextArea) loader.getNamespace().get("diagnosticsText")).getText()
                         .contains("PROJECT_JSON_MALFORMED"));
                 assertTrue(((HBox) LoadedWorkbench.node(loader, "templatesInfoBar")).isVisible());
@@ -1721,7 +1727,7 @@ class WorkbenchControllerTest {
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow(
                 "BS2BG Preview", fixture().newSession(), jobs);
         RecordingPlatform platform = new RecordingPlatform();
-        platform.respondWith(WorkbenchProjectFlow.Response.selectedSources(List.of(source)));
+        platform.respondBodySlideSourcesWith(Optional.of(List.of(source)));
 
         FxTestToolkit.runOnFxThread(() -> {
             FXMLLoader loader = new FXMLLoader(Main.class.getResource("workbench.fxml"));
@@ -1974,7 +1980,7 @@ class WorkbenchControllerTest {
                 source);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture().newSession());
         RecordingPlatform platform = new RecordingPlatform();
-        platform.respondWith(WorkbenchProjectFlow.Response.selected(source));
+        platform.respondOpenProjectWith(Optional.of(source));
 
         FxTestToolkit.runOnFxThread(() -> {
             FXMLLoader loader = new FXMLLoader(Main.class.getResource("workbench.fxml"));
@@ -2021,9 +2027,9 @@ class WorkbenchControllerTest {
                 source);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture().newSession());
         RecordingPlatform platform = new RecordingPlatform();
-        platform.respondWith(WorkbenchProjectFlow.Response.selected(source));
-        platform.respondWith(WorkbenchProjectFlow.Response.cancelled());
-        platform.respondWith(WorkbenchProjectFlow.Response.discard());
+        platform.respondOpenProjectWith(Optional.of(source));
+        platform.respondConfirmationWith(WorkbenchFeedback.DialogAction.CANCEL);
+        platform.respondConfirmationWith(WorkbenchFeedback.DialogAction.DISCARD);
 
         FxTestToolkit.runOnFxThread(() -> {
             FXMLLoader loader = new FXMLLoader(Main.class.getResource("workbench.fxml"));
@@ -2035,13 +2041,18 @@ class WorkbenchControllerTest {
             MenuItem exit = (MenuItem) loader.getNamespace().get("exitMenuItem");
             open.fire();
 
+            WorkbenchFeedback.DialogSpec closeSpec = WorkbenchFeedback.DialogSpec.unsavedClose(
+                    "Save changes before closing?", "Closing now would discard unsaved Project changes.");
+
             exit.fire();
             assertFalse(flow.frame().closed());
             assertEquals(0, platform.closeCount);
+            assertEquals(List.of(closeSpec), platform.confirmationSpecs());
 
             exit.fire();
             assertTrue(flow.frame().closed());
             assertEquals(1, platform.closeCount);
+            assertEquals(List.of(closeSpec, closeSpec), platform.confirmationSpecs());
             stage.close();
         });
     }
@@ -2052,7 +2063,7 @@ class WorkbenchControllerTest {
         assertTrue(fixture().startup().isSuccessful());
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture().newSession());
         RecordingPlatform platform = new RecordingPlatform();
-        platform.respondWith(WorkbenchProjectFlow.Response.cancelled());
+        platform.respondOpenProjectWith(Optional.empty());
 
         FxTestToolkit.runOnFxThread(() -> {
             FXMLLoader loader = new FXMLLoader(Main.class.getResource("workbench.fxml"));
@@ -2076,8 +2087,154 @@ class WorkbenchControllerTest {
             assertEquals("Open Project", cancelled.operation());
             assertEquals(WorkbenchFeedback.Disposition.CANCELLED, cancelled.disposition());
             assertTrue(((Label) loader.getNamespace().get("statusText")).getText().contains("Cancelled"));
+            assertTrue(platform.confirmationSpecs().isEmpty());
             assertSame(focusBeforeChooser, stage.getScene().getFocusOwner());
             stage.close();
+        });
+    }
+
+    /**
+     * Closing a dirty untitled Project answered Save flows from the shared confirmation seam into chooseSaveProject,
+     * completes the canonical extension, saves cleanly, and closes once.
+     */
+    @Test
+    void dirtyUntitledProjectCloseSaveOpensSaveProjectChooser() throws Exception {
+        assertTrue(fixture().startup().isSuccessful());
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture().newSession());
+        flow.apply(SliderPresetEdits.create("Untitled Preset"));
+        Path chosenWithoutExtension = temporaryDirectory.resolve("saved-on-close");
+        Path expectedSavedFile = temporaryDirectory.resolve("saved-on-close.jbs2bg").toAbsolutePath().normalize();
+        RecordingPlatform platform = new RecordingPlatform();
+        platform.respondConfirmationWith(WorkbenchFeedback.DialogAction.SAVE);
+        platform.respondSaveProjectWith(Optional.of(chosenWithoutExtension));
+
+        FxTestToolkit.runOnFxThread(() -> {
+            FXMLLoader loader = new FXMLLoader(Main.class.getResource("workbench.fxml"));
+            loader.load();
+            WorkbenchController controller = loader.getController();
+            Stage stage = new Stage();
+            try {
+                controller.attach(flow, stage, platform, fixture().environment());
+
+                ((MenuItem) loader.getNamespace().get("exitMenuItem")).fire();
+
+                assertEquals(List.of(WorkbenchFeedback.DialogSpec.unsavedClose(
+                        "Save changes before closing?", "Closing now would discard unsaved Project changes.")),
+                        platform.confirmationSpecs());
+                assertTrue(Files.exists(expectedSavedFile));
+                assertEquals(Optional.of(expectedSavedFile), flow.frame().snapshot().getFileIdentity());
+                assertFalse(flow.frame().snapshot().isDirty());
+                assertTrue(flow.frame().closed());
+                assertEquals(1, platform.closeCount);
+            } finally {
+                stage.close();
+            }
+        });
+    }
+
+    /**
+     * A BodySlide Slider Preset chooser returning an empty list cancels cleanly without throwing or mutating the
+     * Project, publishes cancellation feedback, and restores semantic launcher focus.
+     */
+    @Test
+    void emptyBodySlideChooserSelectionCancelsCleanly() throws Exception {
+        assertTrue(fixture().startup().isSuccessful());
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture().newSession());
+        RecordingPlatform platform = new RecordingPlatform();
+        platform.respondBodySlideSourcesWith(Optional.of(List.of()));
+
+        FxTestToolkit.runOnFxThread(() -> {
+            FXMLLoader loader = new FXMLLoader(Main.class.getResource("workbench.fxml"));
+            Parent root = loader.load();
+            WorkbenchController controller = loader.getController();
+            Stage stage = new Stage();
+            Scene scene = new Scene(root, 1300, 720);
+            stage.setScene(scene);
+            try {
+                controller.attach(flow, stage, platform, fixture().environment());
+                stage.show();
+                Button importButton = (Button) LoadedWorkbench.node(loader, "importBodySlideButton");
+                @SuppressWarnings("unchecked")
+                ListView<SliderPresetSnapshot> presets =
+                        (ListView<SliderPresetSnapshot>) LoadedWorkbench.node(loader, "sliderPresetList");
+                importButton.requestFocus();
+
+                importButton.fire();
+
+                assertTrue(flow.frame().snapshot().getSliderPresets().isEmpty());
+                assertFalse(flow.frame().snapshot().isDirty());
+                assertTrue(platform.confirmationSpecs().isEmpty());
+                @SuppressWarnings("unchecked")
+                ListView<WorkbenchFeedback.ActivityRecord> activity =
+                        (ListView<WorkbenchFeedback.ActivityRecord>) loader.getNamespace().get("activityList");
+                WorkbenchFeedback.ActivityRecord cancelled = activity.getItems().getLast();
+                assertEquals("Import BodySlide Presets", cancelled.operation());
+                assertEquals(WorkbenchFeedback.Disposition.CANCELLED, cancelled.disposition());
+                assertTrue(((Label) loader.getNamespace().get("statusText")).getText().contains("Cancelled"));
+                assertSame(presets, scene.getFocusOwner());
+            } finally {
+                stage.close();
+            }
+        });
+    }
+
+    /**
+     * Cancelling dirty New or Open confirmations through the shared confirmation seam leaves the Project untouched,
+     * publishes cancellation feedback, restores focus, and never invokes the Open file chooser.
+     */
+    @Test
+    void dirtyNewAndOpenConfirmationsCancelWithoutMutatingProjectOrOpeningChooser() throws Exception {
+        assertTrue(fixture().startup().isSuccessful());
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture().newSession());
+        flow.apply(SliderPresetEdits.create("Unsaved Preset"));
+        RecordingPlatform platform = new RecordingPlatform();
+        platform.respondConfirmationWith(WorkbenchFeedback.DialogAction.CANCEL);
+        platform.respondConfirmationWith(WorkbenchFeedback.DialogAction.CANCEL);
+
+        FxTestToolkit.runOnFxThread(() -> {
+            FXMLLoader loader = new FXMLLoader(Main.class.getResource("workbench.fxml"));
+            Parent root = loader.load();
+            WorkbenchController controller = loader.getController();
+            Stage stage = new Stage();
+            Scene scene = new Scene(root, 1300, 720);
+            stage.setScene(scene);
+            try {
+                controller.attach(flow, stage, platform, fixture().environment());
+                stage.show();
+                ToggleButton launcher = (ToggleButton) loader.getNamespace().get("templatesAreaButton");
+                launcher.requestFocus();
+                Node focusBefore = scene.getFocusOwner();
+                assertNotNull(focusBefore);
+                @SuppressWarnings("unchecked")
+                ListView<WorkbenchFeedback.ActivityRecord> activity =
+                        (ListView<WorkbenchFeedback.ActivityRecord>) loader.getNamespace().get("activityList");
+                WorkbenchFeedback.DialogSpec confirmNew = WorkbenchFeedback.DialogSpec.destructiveConfirmation(
+                        "Create a new Project?", "The current Project has unsaved changes.");
+                WorkbenchFeedback.DialogSpec confirmOpen = WorkbenchFeedback.DialogSpec.destructiveConfirmation(
+                        "Open another Project?", "The current Project has unsaved changes.");
+
+                ((MenuItem) loader.getNamespace().get("newProjectMenuItem")).fire();
+
+                assertTrue(flow.frame().snapshot().isDirty());
+                assertEquals(List.of("Unsaved Preset"), flow.frame().snapshot().getSliderPresets().stream()
+                        .map(SliderPresetSnapshot::getName).toList());
+                assertEquals("New Project", activity.getItems().getLast().operation());
+                assertEquals(WorkbenchFeedback.Disposition.CANCELLED, activity.getItems().getLast().disposition());
+                assertEquals(List.of(confirmNew), platform.confirmationSpecs());
+                assertSame(focusBefore, scene.getFocusOwner());
+
+                ((MenuItem) loader.getNamespace().get("openProjectMenuItem")).fire();
+
+                assertTrue(flow.frame().snapshot().isDirty());
+                assertEquals(List.of("Unsaved Preset"), flow.frame().snapshot().getSliderPresets().stream()
+                        .map(SliderPresetSnapshot::getName).toList());
+                assertEquals("Open Project", activity.getItems().getLast().operation());
+                assertEquals(WorkbenchFeedback.Disposition.CANCELLED, activity.getItems().getLast().disposition());
+                assertEquals(List.of(confirmNew, confirmOpen), platform.confirmationSpecs());
+                assertSame(focusBefore, scene.getFocusOwner());
+            } finally {
+                stage.close();
+            }
         });
     }
 
@@ -2143,7 +2300,7 @@ class WorkbenchControllerTest {
         flow.apply(SliderPresetEdits.create("Dirty Project"));
         RecordingPlatform platform = new RecordingPlatform();
         platform.respondConfirmationWith(WorkbenchFeedback.DialogAction.SAVE);
-        platform.respondWith(WorkbenchProjectFlow.Response.discard());
+        platform.respondConfirmationWith(WorkbenchFeedback.DialogAction.DISCARD);
         AtomicReference<Stage> stageReference = new AtomicReference<>();
 
         FxTestToolkit.runOnFxThread(() -> {
@@ -2181,6 +2338,14 @@ class WorkbenchControllerTest {
             publication.runNext();
 
             assertEquals(2f, fixture().settings().snapshot().standard().multiplier("Waist"));
+            assertEquals(List.of(
+                    WorkbenchFeedback.DialogSpec.unsavedClose(
+                            "Save Settings before closing?",
+                            "Closing now would discard unsaved Settings changes."),
+                    WorkbenchFeedback.DialogSpec.unsavedClose(
+                            "Save changes before closing?",
+                            "Closing now would discard unsaved Project changes.")),
+                    platform.confirmationSpecs());
             assertTrue(flow.frame().closed());
             assertEquals(1, platform.closeCount);
             stageReference.get().close();
@@ -2392,7 +2557,7 @@ class WorkbenchControllerTest {
         Files.copy(Path.of("test-resources", "json-oracles", "project", "malformed-syntax.jbs2bg"), source);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture().newSession());
         RecordingPlatform platform = new RecordingPlatform();
-        platform.respondWith(WorkbenchProjectFlow.Response.selected(source));
+        platform.respondOpenProjectWith(Optional.of(source));
 
         FxTestToolkit.runOnFxThread(() -> {
             FXMLLoader loader = new FXMLLoader(Main.class.getResource("workbench.fxml"));
@@ -2422,7 +2587,7 @@ class WorkbenchControllerTest {
         Files.copy(Path.of("test-resources", "json-oracles", "project", "malformed-syntax.jbs2bg"), source);
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture().newSession());
         RecordingPlatform platform = new RecordingPlatform();
-        platform.respondWith(WorkbenchProjectFlow.Response.selected(source));
+        platform.respondOpenProjectWith(Optional.of(source));
 
         FxTestToolkit.runOnFxThread(() -> {
             FXMLLoader loader = new FXMLLoader(Main.class.getResource("workbench.fxml"));
@@ -2539,7 +2704,7 @@ class WorkbenchControllerTest {
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow(
                 "BS2BG Preview", fixture().newSession(), jobs);
         RecordingPlatform platform = new RecordingPlatform();
-        platform.respondWith(WorkbenchProjectFlow.Response.selected(source));
+        platform.respondOpenProjectWith(Optional.of(source));
 
         FxTestToolkit.runOnFxThread(() -> {
             FXMLLoader loader = new FXMLLoader(Main.class.getResource("workbench.fxml"));
@@ -3031,7 +3196,7 @@ class WorkbenchControllerTest {
         WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", session, jobs);
         RecordingPlatform platform = new RecordingPlatform();
         platform.respondNpcSourcesWith(Optional.of(List.of(npcSource)));
-        platform.respondWith(WorkbenchProjectFlow.Response.selected(openSource));
+        platform.respondOpenProjectWith(Optional.of(openSource));
 
         FxTestToolkit.runOnFxThread(() -> {
             FXMLLoader loader = new FXMLLoader(Main.class.getResource("workbench.fxml"));

@@ -3,6 +3,7 @@ package com.asdasfa.jbs2bg.workbench;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.nio.file.Path;
+import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -17,10 +18,9 @@ class JavaFxWorkbenchPlatformTest {
     void saveChooserAppendsProjectExtensionWhenAbsent() {
         Path selected = temporaryDirectory.resolve("project");
 
-        WorkbenchProjectFlow.Response response = JavaFxWorkbenchPlatform.projectChooserResponse(
-                selected.toFile(), true);
+        Optional<Path> path = JavaFxWorkbenchPlatform.projectChooserPath(selected.toFile(), true);
 
-        assertEquals(temporaryDirectory.resolve("project.jbs2bg"), response.selectedPath());
+        assertEquals(Optional.of(temporaryDirectory.resolve("project.jbs2bg")), path);
     }
 
     /** Save chooser selections retain an existing canonical extension regardless of its case. */
@@ -28,10 +28,9 @@ class JavaFxWorkbenchPlatformTest {
     void saveChooserPreservesCaseInsensitiveProjectExtension() {
         Path selected = temporaryDirectory.resolve("project.JBS2BG");
 
-        WorkbenchProjectFlow.Response response = JavaFxWorkbenchPlatform.projectChooserResponse(
-                selected.toFile(), true);
+        Optional<Path> path = JavaFxWorkbenchPlatform.projectChooserPath(selected.toFile(), true);
 
-        assertEquals(selected, response.selectedPath());
+        assertEquals(Optional.of(selected), path);
     }
 
     /** Open chooser selections remain exact because extension completion belongs only to Save As. */
@@ -39,17 +38,15 @@ class JavaFxWorkbenchPlatformTest {
     void openChooserDoesNotAppendProjectExtension() {
         Path selected = temporaryDirectory.resolve("extensionless-project");
 
-        WorkbenchProjectFlow.Response response = JavaFxWorkbenchPlatform.projectChooserResponse(
-                selected.toFile(), false);
+        Optional<Path> path = JavaFxWorkbenchPlatform.projectChooserPath(selected.toFile(), false);
 
-        assertEquals(selected, response.selectedPath());
+        assertEquals(Optional.of(selected), path);
     }
 
-    /** A dismissed native chooser remains an ordinary cancelled Project-flow response. */
+    /** A dismissed native chooser returns an empty path selection for both Save and Open modes. */
     @Test
-    void cancelledChooserRemainsCancelled() {
-        WorkbenchProjectFlow.Response response = JavaFxWorkbenchPlatform.projectChooserResponse(null, true);
-
-        assertEquals(WorkbenchProjectFlow.ResponseKind.CANCELLED, response.kind());
+    void dismissedChooserReturnsEmptyPath() {
+        assertEquals(Optional.empty(), JavaFxWorkbenchPlatform.projectChooserPath(null, true));
+        assertEquals(Optional.empty(), JavaFxWorkbenchPlatform.projectChooserPath(null, false));
     }
 }

@@ -395,7 +395,10 @@ class WorkbenchAccessibilityContractTest {
         });
     }
 
-    /** Platform adapter that answers only the NPC Database source chooser; every other effect fails the test. */
+    /**
+     * Platform adapter that answers only the NPC Database source chooser and fails on unexpected window closure; every
+     * other unused platform method inherits its {@link WorkbenchPlatform} default.
+     */
     private static final class UnusedPlatform implements WorkbenchPlatform {
         private final List<Path> npcSources;
 
@@ -413,12 +416,6 @@ class WorkbenchAccessibilityContractTest {
         @Override
         public Optional<List<Path>> chooseNpcSources(Stage owner) {
             return Optional.of(npcSources);
-        }
-
-        /** Fails because these tests never request a Project chooser or confirmation. */
-        @Override
-        public WorkbenchProjectFlow.Response complete(WorkbenchProjectFlow.Effect effect, Stage owner) {
-            throw new AssertionError("Unexpected platform effect " + effect);
         }
 
         /** Fails because these tests close their Stage directly. */
