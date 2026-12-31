@@ -22,6 +22,7 @@ public final class RecordingPlatform implements WorkbenchPlatform {
     private final Deque<Optional<List<Path>>> npcSourceResponses = new ArrayDeque<>();
     // The recorded effects below are read directly by same-package Workbench test assertions.
     final List<String> clipboardTexts = new java.util.ArrayList<>();
+    private final List<WorkbenchFeedback.DialogSpec> confirmationSpecs = new java.util.ArrayList<>();
     WorkbenchFeedback.DialogSpec failureSpec;
     int closeCount;
 
@@ -75,11 +76,21 @@ public final class RecordingPlatform implements WorkbenchPlatform {
     }
 
     /**
-     * Returns the next scripted destructive feature confirmation.
+     * Records the offered confirmation specification and returns the next scripted destructive feature confirmation.
      */
     @Override
     public WorkbenchFeedback.DialogAction completeConfirmation(WorkbenchFeedback.DialogSpec spec, Stage owner) {
+        confirmationSpecs.add(spec);
         return confirmationResponses.removeFirst();
+    }
+
+    /**
+     * Lists the destructive confirmation specifications offered so far for module tests outside this package.
+     *
+     * @return every confirmation dialog specification presented so far, oldest first
+     */
+    public List<WorkbenchFeedback.DialogSpec> confirmationSpecs() {
+        return List.copyOf(confirmationSpecs);
     }
 
     /** Records the offered failure actions and runs the scripted hook before returning a response. */

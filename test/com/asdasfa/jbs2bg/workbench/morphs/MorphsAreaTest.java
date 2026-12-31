@@ -1048,6 +1048,218 @@ class MorphsAreaTest extends AreaTest<MorphsArea> {
         });
     }
 
+    /**
+     * All six Morphs confirmation effects realize through DispatchPipeline.Realization.confirmDestructive with exact
+     * user-facing titles, consequence messages (including NPC plugin/editor disambiguation), REMOVE/CLEAR actions
+     * beside safe-default Cancel, and durable Activity wording on acceptance.
+     */
+    @Test
+    void allSixConfirmationDialogsPresentExactWordingActionsAndDurableActivity() throws Exception {
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture().newSession());
+        flow.apply(SliderPresetEdits.create("Alpha"));
+        flow.apply(SliderPresetEdits.create("Beta"));
+        flow.apply(SliderPresetEdits.create("Gamma"));
+        flow.apply(CustomMorphTargetEdits.create("All|Female", List.of("Alpha", "Beta", "Gamma")));
+        flow.apply(CustomMorphTargetEdits.create("ExtraTarget"));
+        NpcMorphAssignmentIdentity lydia = new NpcMorphAssignmentIdentity("Skyrim.esm", "HousecarlWhiterun");
+        flow.apply(NpcMorphAssignmentEdits.create("Lydia", lydia.getPluginName(), lydia.getEditorId(),
+                "NordRace", "000A2C94"));
+        flow.apply(NpcMorphAssignmentEdits.addSliderPresets(lydia, List.of("Alpha", "Beta", "Gamma")));
+        flow.apply(NpcMorphAssignmentEdits.create("Mira", "Other.esp", "Mira01", "BretonRace", "0000B45C"));
+
+        FxTestToolkit.runOnFxThread(() -> {
+            MorphsArea area = host(flow).module();
+            try {
+                // 1. ConfirmRemoveAssignment (Custom Morph Target): Cancel preserves state and adds no Activity.
+                area.customMorphTargetListNode().getSelectionModel().select(
+                        area.customMorphTargetListNode().getItems().stream()
+                                .filter(t -> t.getName().equals("All|Female")).findFirst().orElseThrow());
+                area.assignedMorphSliderPresetListNode().getSelectionModel().selectFirst();
+                platform.respondConfirmationWith(WorkbenchFeedback.DialogAction.CANCEL);
+                hosted().<Button>node("removeMorphSliderPresetButton").fire();
+
+                WorkbenchFeedback.DialogSpec cancelledSpec = platform.confirmationSpecs().getLast();
+                assertDestructiveSpec(cancelledSpec, "Remove Slider Preset relationship",
+                        "Remove Alpha from All|Female?", WorkbenchFeedback.DialogAction.REMOVE);
+                assertTrue(shell.feedbackFrame().activities().isEmpty());
+                assertEquals(List.of("Alpha", "Beta", "Gamma"),
+                        area.assignedMorphSliderPresetListNode().getItems().stream()
+                                .map(SliderPresetSnapshot::getName).toList());
+
+                // 1b. ConfirmRemoveAssignment (Custom Morph Target): Confirm removes assignment and records Activity.
+                platform.respondConfirmationWith(WorkbenchFeedback.DialogAction.REMOVE);
+                hosted().<Button>node("removeMorphSliderPresetButton").fire();
+
+                assertDestructiveSpec(platform.confirmationSpecs().getLast(), "Remove Slider Preset relationship",
+                        "Remove Alpha from All|Female?", WorkbenchFeedback.DialogAction.REMOVE);
+                assertLatestActivity("Remove Slider Preset assignment");
+                assertEquals(List.of("Beta", "Gamma"),
+                        area.assignedMorphSliderPresetListNode().getItems().stream()
+                                .map(SliderPresetSnapshot::getName).toList());
+
+                // 2. ConfirmClearAssignments (Custom Morph Target).
+                platform.respondConfirmationWith(WorkbenchFeedback.DialogAction.CLEAR);
+                hosted().<Button>node("clearMorphSliderPresetsButton").fire();
+
+                assertDestructiveSpec(platform.confirmationSpecs().getLast(), "Clear Slider Presets",
+                        "Remove every Slider Preset from All|Female?", WorkbenchFeedback.DialogAction.CLEAR);
+                assertLatestActivity("Clear Slider Preset assignments");
+                assertTrue(area.assignedMorphSliderPresetListNode().getItems().isEmpty());
+
+                // 3. ConfirmRemoveTarget.
+                platform.respondConfirmationWith(WorkbenchFeedback.DialogAction.REMOVE);
+                hosted().<Button>node("removeCustomMorphTargetButton").fire();
+
+                assertDestructiveSpec(platform.confirmationSpecs().getLast(), "Remove Custom Morph Target",
+                        "Remove All|Female from the Project?", WorkbenchFeedback.DialogAction.REMOVE);
+                assertLatestActivity("Remove Custom Morph Target");
+                assertEquals(List.of("ExtraTarget"), flow.frame().snapshot().getCustomMorphTargets().stream()
+                        .map(CustomMorphTargetSnapshot::getName).toList());
+
+                // 4. ConfirmClearVisibleTargets.
+                platform.respondConfirmationWith(WorkbenchFeedback.DialogAction.CLEAR);
+                hosted().<Button>node("clearCustomMorphTargetsButton").fire();
+
+                assertDestructiveSpec(platform.confirmationSpecs().getLast(), "Clear Custom Morph Targets",
+                        "Remove the visible Custom Morph Targets from the Project?",
+                        WorkbenchFeedback.DialogAction.CLEAR);
+                assertLatestActivity("Clear visible Custom Morph Targets");
+                assertTrue(flow.frame().snapshot().getCustomMorphTargets().isEmpty());
+
+                // 5. ConfirmRemoveAssignment (NPC Morph Assignment).
+                area.npcMorphAssignmentListNode().getSelectionModel().select(
+                        area.npcMorphAssignmentListNode().getItems().stream()
+                                .filter(npc -> npc.getEditorId().equals("HousecarlWhiterun"))
+                                .findFirst().orElseThrow());
+                area.assignedMorphSliderPresetListNode().getSelectionModel().selectFirst();
+                platform.respondConfirmationWith(WorkbenchFeedback.DialogAction.REMOVE);
+                hosted().<Button>node("removeMorphSliderPresetButton").fire();
+
+                assertDestructiveSpec(platform.confirmationSpecs().getLast(), "Remove Slider Preset relationship",
+                        "Remove Alpha from Lydia (Skyrim.esm/HousecarlWhiterun)?",
+                        WorkbenchFeedback.DialogAction.REMOVE);
+                assertLatestActivity("Remove Slider Preset assignment");
+
+                // 6. ConfirmClearAssignments (NPC Morph Assignment).
+                platform.respondConfirmationWith(WorkbenchFeedback.DialogAction.CLEAR);
+                hosted().<Button>node("clearMorphSliderPresetsButton").fire();
+
+                assertDestructiveSpec(platform.confirmationSpecs().getLast(), "Clear Slider Presets",
+                        "Remove every Slider Preset from Lydia (Skyrim.esm/HousecarlWhiterun)?",
+                        WorkbenchFeedback.DialogAction.CLEAR);
+                assertLatestActivity("Clear Slider Preset assignments");
+
+                // 7. ConfirmRemoveNpc.
+                platform.respondConfirmationWith(WorkbenchFeedback.DialogAction.REMOVE);
+                hosted().<Button>node("removeNpcMorphAssignmentButton").fire();
+
+                assertDestructiveSpec(platform.confirmationSpecs().getLast(), "Remove NPC Morph Assignment",
+                        "Remove Lydia (Skyrim.esm/HousecarlWhiterun) from the Project?",
+                        WorkbenchFeedback.DialogAction.REMOVE);
+                assertLatestActivity("Remove NPC Morph Assignment");
+                assertEquals(List.of("Mira"), flow.frame().snapshot().getNpcMorphAssignments().stream()
+                        .map(NpcMorphAssignmentSnapshot::getDisplayName).toList());
+
+                // 8. ConfirmClearVisibleNpcs.
+                platform.respondConfirmationWith(WorkbenchFeedback.DialogAction.CLEAR);
+                hosted().<Button>node("clearNpcMorphAssignmentsButton").fire();
+
+                assertDestructiveSpec(platform.confirmationSpecs().getLast(), "Clear NPC Morph Assignments",
+                        "Remove the visible NPC Morph Assignments from the Project?",
+                        WorkbenchFeedback.DialogAction.CLEAR);
+                assertLatestActivity("Clear visible NPC Morph Assignments");
+                assertTrue(flow.frame().snapshot().getNpcMorphAssignments().isEmpty());
+                assertEquals(9, platform.confirmationSpecs().size());
+                assertEquals(8, shell.feedbackFrame().activities().size());
+            } finally {
+                hosted().stage().close();
+            }
+        });
+    }
+
+    /**
+     * Fill Empty realizes through DispatchPipeline.realize: dismissal leaves Activity clean and controls unblocked,
+     * applying publishes one durable Activity entry, and failed preconditions surface inline validation without
+     * opening a flyout.
+     */
+    @Test
+    void fillEmptyRealizationPublishesDurableActivityOnApplyAndStaysCleanOnDismissal() throws Exception {
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", fixture().newSession());
+        flow.apply(SliderPresetEdits.create("Alpha"));
+        flow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "Lydia01", "NordRace", "000001"));
+        FxTestToolkit.runOnFxThread(() -> {
+            MorphsArea area = host(flow).module();
+            try {
+                hosted().show();
+                Button launcher = hosted().node("fillEmptyNpcMorphAssignmentsButton");
+
+                // Opening and dismissing leaves Activity and Project untouched and releases the pending token.
+                launcher.fire();
+                Popup dismissed = FxTestToolkit.showingPopup(hosted().stage(), "#fillEmptyApplyButton");
+                assertTrue(platform.confirmationSpecs().isEmpty());
+                assertTrue(shell.feedbackFrame().activities().isEmpty());
+                ((Button) dismissed.getScene().getRoot().lookup("#fillEmptyCancelButton")).fire();
+                assertFalse(dismissed.isShowing());
+                assertTrue(shell.feedbackFrame().activities().isEmpty());
+                assertTrue(flow.frame().snapshot().getNpcMorphAssignments().getFirst()
+                        .getSliderPresetNames().isEmpty());
+                area.npcMorphAssignmentListNode().getSelectionModel().selectFirst();
+                assertNotNull(area.npcMorphAssignmentListNode().getSelectionModel().getSelectedItem(),
+                        "dismissing the flyout must release the pending Fill Empty effect");
+
+                // Opening and applying commits one edit and publishes one durable Activity entry.
+                launcher.fire();
+                Popup applied = FxTestToolkit.showingPopup(hosted().stage(), "#fillEmptyApplyButton");
+                @SuppressWarnings("unchecked")
+                ListView<SliderPresetSnapshot> choices =
+                        (ListView<SliderPresetSnapshot>) applied.getScene().getRoot()
+                                .lookup("#fillEmptySliderPresetList");
+                choices.getSelectionModel().selectFirst();
+                ((Button) applied.getScene().getRoot().lookup("#fillEmptyApplyButton")).fire();
+                assertFalse(applied.isShowing());
+                assertEquals(List.of("Alpha"), flow.frame().snapshot().getNpcMorphAssignments().getFirst()
+                        .getSliderPresetNames());
+                assertEquals(1, shell.feedbackFrame().activities().size());
+                assertLatestActivity("Fill Empty NPC Morph Assignments");
+
+                // With no visible empty NPCs left, Fill Empty surfaces inline validation without opening a flyout.
+                launcher.fire();
+                assertTrue(openSatellites.isEmpty());
+                assertEquals(1, shell.feedbackFrame().activities().size());
+                String expectedValidation =
+                        "ERROR [MORPHS_NO_EMPTY_VISIBLE] npc-morph-assignment.fill-empty: No NPC in the table is empty!";
+                assertEquals(WorkbenchFeedback.Severity.VALIDATION, shell.feedbackFrame().status().severity());
+                assertEquals(expectedValidation, shell.feedbackFrame().status().message());
+                assertTrue(hosted().<javafx.scene.layout.HBox>node("morphsInfoBar").isVisible());
+                assertEquals(expectedValidation,
+                        hosted().<Label>node("morphsInfoBarMessage").getText());
+            } finally {
+                hosted().stage().close();
+            }
+        });
+    }
+
+    /** Verifies a destructive confirmation DialogSpec's title, message, named action, and safe Cancel defaults. */
+    private static void assertDestructiveSpec(WorkbenchFeedback.DialogSpec spec, String title, String message,
+                                              WorkbenchFeedback.DialogAction expectedAction) {
+        assertEquals(WorkbenchFeedback.DialogKind.DESTRUCTIVE_CONFIRMATION, spec.kind());
+        assertEquals(WorkbenchFeedback.Severity.WARNING, spec.severity());
+        assertEquals(title, spec.title());
+        assertEquals(message, spec.message());
+        assertEquals(List.of(expectedAction, WorkbenchFeedback.DialogAction.CANCEL), spec.actions());
+        assertEquals(WorkbenchFeedback.DialogAction.CANCEL, spec.safeDefault());
+        assertEquals(WorkbenchFeedback.DialogAction.CANCEL, spec.cancelAction());
+    }
+
+    /** Verifies the newest durable Activity record's operation, completion message, and success severity. */
+    private void assertLatestActivity(String expectedOperation) {
+        WorkbenchFeedback.ActivityRecord latest = shell.feedbackFrame().activities().getLast();
+        assertEquals(expectedOperation, latest.operation());
+        assertEquals(expectedOperation + " completed.", latest.message());
+        assertEquals(WorkbenchFeedback.Severity.SUCCESS, latest.severity());
+        assertEquals(WorkbenchFeedback.Disposition.COMPLETED, latest.disposition());
+    }
+
     /** Creates one NPC Morph Assignment through the Morphs authoring controls. */
     private void createNpc(String displayName, String editorId) {
         hosted().<TextField>node("npcDisplayNameInput").setText(displayName);

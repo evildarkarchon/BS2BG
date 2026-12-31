@@ -422,45 +422,102 @@ public final class MorphsArea implements WorkbenchArea {
     private void dispatch(MorphsFeature.Intent intent) {
         pipeline.dispatch(feature, DispatchPipeline.Callbacks.of(
                 update -> renderMorphs(update.frame()),
-                effect -> DispatchPipeline.Realization.confirmDestructive(effect.title(), effect.message(),
-                        morphsDestructiveAction(effect), accepted -> feature.respond(effect.token(), accepted)),
+                this::realize,
                 this::report), Objects.requireNonNull(intent, "intent"));
     }
 
+    /**
+     * Realizes every Morphs platform effect uniformly through the dispatch pipeline: destructive confirmations open
+     * their modal round-trip with Area-owned wording, and Fill Empty opens its light-dismiss flyout.
+     */
+    private DispatchPipeline.Realization<MorphsFeature.Update> realize(MorphsFeature.Effect effect) {
+        return switch (Objects.requireNonNull(effect, "effect")) {
+            case MorphsFeature.Confirm confirm -> realizeConfirm(confirm);
+            case MorphsFeature.FillEmpty fillEmpty -> {
+                showFillEmptyFlyout(fillEmpty);
+                yield DispatchPipeline.Realization.done();
+            }
+        };
+    }
+
+    /** Builds the modal confirmation realization with exact Morphs dialog title, consequence message, and action. */
+    private DispatchPipeline.Realization<MorphsFeature.Update> realizeConfirm(MorphsFeature.Confirm confirm) {
+        WorkbenchFeedback.DialogAction acceptance = morphsDestructiveAction(confirm);
+        return switch (confirm) {
+            case MorphsFeature.ConfirmRemoveTarget remove -> DispatchPipeline.Realization.confirmDestructive(
+                    "Remove Custom Morph Target",
+                    "Remove " + remove.target().getName() + " from the Project?",
+                    acceptance, accepted -> feature.respond(remove.token(), accepted));
+            case MorphsFeature.ConfirmRemoveNpc remove -> DispatchPipeline.Realization.confirmDestructive(
+                    "Remove NPC Morph Assignment",
+                    "Remove " + npcLabel(remove.npc()) + " from the Project?",
+                    acceptance, accepted -> feature.respond(remove.token(), accepted));
+            case MorphsFeature.ConfirmClearVisibleTargets clear -> DispatchPipeline.Realization.confirmDestructive(
+                    "Clear Custom Morph Targets",
+                    "Remove the visible Custom Morph Targets from the Project?",
+                    acceptance, accepted -> feature.respond(clear.token(), accepted));
+            case MorphsFeature.ConfirmClearVisibleNpcs clear -> DispatchPipeline.Realization.confirmDestructive(
+                    "Clear NPC Morph Assignments",
+                    "Remove the visible NPC Morph Assignments from the Project?",
+                    acceptance, accepted -> feature.respond(clear.token(), accepted));
+            case MorphsFeature.ConfirmRemoveAssignment remove -> DispatchPipeline.Realization.confirmDestructive(
+                    "Remove Slider Preset relationship",
+                    "Remove " + remove.preset().getName() + " from " + ownerLabel(remove.owner()) + "?",
+                    acceptance, accepted -> feature.respond(remove.token(), accepted));
+            case MorphsFeature.ConfirmClearAssignments clear -> DispatchPipeline.Realization.confirmDestructive(
+                    "Clear Slider Presets",
+                    "Remove every Slider Preset from " + ownerLabel(clear.owner()) + "?",
+                    acceptance, accepted -> feature.respond(clear.token(), accepted));
+        };
+    }
+
+    /** Formats a selected Custom Morph Target or NPC Morph Assignment for confirmation wording. */
+    private static String ownerLabel(MorphsFeature.SelectedOwner owner) {
+        return switch (owner) {
+            case MorphsFeature.SelectedOwner.CustomMorphTarget(var target) -> target.getName();
+            case MorphsFeature.SelectedOwner.NpcMorphAssignment(var npc) -> npcLabel(npc);
+        };
+    }
+
+    /** Formats one NPC Morph Assignment with its complete disambiguating plugin and editor ID. */
+    private static String npcLabel(NpcMorphAssignmentSnapshot npc) {
+        return npc.getDisplayName() + " (" + npc.getPluginName() + "/" + npc.getEditorId() + ")";
+    }
+
     /** Returns the named destructive action a Morphs confirmation offers beside Cancel. */
-    private static WorkbenchFeedback.DialogAction morphsDestructiveAction(MorphsFeature.Effect effect) {
-        return effect.kind() == MorphsFeature.EffectKind.CONFIRM_REMOVE
-                || effect.kind() == MorphsFeature.EffectKind.CONFIRM_REMOVE_NPC
-                || effect.kind() == MorphsFeature.EffectKind.CONFIRM_REMOVE_ASSIGNMENT
-                ? WorkbenchFeedback.DialogAction.REMOVE
-                : WorkbenchFeedback.DialogAction.CLEAR;
+    private static WorkbenchFeedback.DialogAction morphsDestructiveAction(MorphsFeature.Confirm confirm) {
+        return switch (confirm) {
+            case MorphsFeature.ConfirmRemoveTarget ignored -> WorkbenchFeedback.DialogAction.REMOVE;
+            case MorphsFeature.ConfirmRemoveNpc ignored -> WorkbenchFeedback.DialogAction.REMOVE;
+            case MorphsFeature.ConfirmRemoveAssignment ignored -> WorkbenchFeedback.DialogAction.REMOVE;
+            case MorphsFeature.ConfirmClearVisibleTargets ignored -> WorkbenchFeedback.DialogAction.CLEAR;
+            case MorphsFeature.ConfirmClearVisibleNpcs ignored -> WorkbenchFeedback.DialogAction.CLEAR;
+            case MorphsFeature.ConfirmClearAssignments ignored -> WorkbenchFeedback.DialogAction.CLEAR;
+        };
     }
 
     /**
-     * Maps one settled Morphs dispatch to feedback: a confirmed destructive edit is recorded in Activity, a Fill
-     * Empty offer opens its flyout, the outcome is routed to its tier, and successful creation clears its inputs.
-     * After a confirmation the response, not the request, is reported, so a rejected or failed response stays
-     * visible.
+     * Maps one settled Morphs dispatch to feedback: a confirmed destructive edit is recorded in Activity, the outcome
+     * is routed to its tier, and successful creation clears its inputs. After a confirmation the response, not the
+     * request, is reported, so a rejected or failed response stays visible.
      */
     private void report(DispatchPipeline.Outcome<MorphsFeature.Intent, MorphsFeature.Update> outcome) {
         MorphsFeature.Intent intent = outcome.intent();
         MorphsFeature.Update update = outcome.settled();
         if (outcome.answer().isPresent()) {
-            MorphsFeature.Effect effect = outcome.update().effect().orElseThrow();
-            if (outcome.answer().orElseThrow() == morphsDestructiveAction(effect)) {
-                String operation = switch (effect.kind()) {
-                    case CONFIRM_REMOVE -> "Remove Custom Morph Target";
-                    case CONFIRM_REMOVE_NPC -> "Remove NPC Morph Assignment";
-                    case CONFIRM_REMOVE_ASSIGNMENT -> "Remove Slider Preset assignment";
-                    case CONFIRM_CLEAR_VISIBLE -> "Clear visible Custom Morph Targets";
-                    case CONFIRM_CLEAR_VISIBLE_NPCS -> "Clear visible NPC Morph Assignments";
-                    case CONFIRM_CLEAR_ASSIGNMENTS -> "Clear Slider Preset assignments";
+            MorphsFeature.Confirm confirm = (MorphsFeature.Confirm) outcome.update().effect().orElseThrow();
+            if (outcome.answer().orElseThrow() == morphsDestructiveAction(confirm)) {
+                String operation = switch (confirm) {
+                    case MorphsFeature.ConfirmRemoveTarget ignored -> "Remove Custom Morph Target";
+                    case MorphsFeature.ConfirmRemoveNpc ignored -> "Remove NPC Morph Assignment";
+                    case MorphsFeature.ConfirmRemoveAssignment ignored -> "Remove Slider Preset assignment";
+                    case MorphsFeature.ConfirmClearVisibleTargets ignored -> "Clear visible Custom Morph Targets";
+                    case MorphsFeature.ConfirmClearVisibleNpcs ignored -> "Clear visible NPC Morph Assignments";
+                    case MorphsFeature.ConfirmClearAssignments ignored -> "Clear Slider Preset assignments";
                 };
                 publishMorphsMutation(operation, update, true);
             }
         }
-        if (update.fillEmptyOffer().isPresent())
-            showFillEmptyFlyout(update.fillEmptyOffer().orElseThrow());
         publishMorphsOutcome(intent, update);
         if (intent instanceof MorphsFeature.Create && update.accepted()
                 && update.outcomeKind() == MorphsFeature.OutcomeKind.CHANGED)
@@ -501,14 +558,12 @@ public final class MorphsArea implements WorkbenchArea {
             case MorphsFeature.CreateNpc ignored -> "Create NPC Morph Assignment";
             case MorphsFeature.AssignSliderPreset ignored -> "Assign Slider Preset";
             case MorphsFeature.AssignAllSliderPresets ignored -> "Assign all Slider Presets";
-            case MorphsFeature.RequestFillEmpty ignored -> "Fill Empty NPC Morph Assignments";
             case MorphsFeature.ApplyFillEmpty ignored -> "Fill Empty NPC Morph Assignments";
             default -> null;
         };
         if (operation != null && (update.outcomeKind() == MorphsFeature.OutcomeKind.CHANGED
                 || update.outcomeKind() == MorphsFeature.OutcomeKind.UNCHANGED))
             publishMorphsMutation(operation, update, intent instanceof MorphsFeature.AssignAllSliderPresets
-                    || intent instanceof MorphsFeature.RequestFillEmpty
                     || intent instanceof MorphsFeature.ApplyFillEmpty);
     }
 
@@ -560,7 +615,7 @@ public final class MorphsArea implements WorkbenchArea {
      *
      * @param offer immutable NPC identities and eligible Project Slider Presets captured by MorphsFeature
      */
-    private void showFillEmptyFlyout(MorphsFeature.FillEmptyOffer offer) {
+    private void showFillEmptyFlyout(MorphsFeature.FillEmpty offer) {
         Popup popup = new Popup();
         popup.setAutoHide(true);
         popup.setHideOnEscape(true);

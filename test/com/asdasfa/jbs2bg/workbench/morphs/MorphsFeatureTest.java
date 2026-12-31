@@ -61,9 +61,10 @@ class MorphsFeatureTest {
         feature.dispatch(new MorphsFeature.ChangeNpcFilter("Visible.esp"));
 
         MorphsFeature.Update requested = feature.dispatch(new MorphsFeature.RequestFillEmpty());
-        MorphsFeature.FillEmptyOffer offer = requested.fillEmptyOffer().orElseThrow();
-        MorphsFeature.Update filled = feature.respondFillEmpty(offer.token(),
-                List.of(NameIdentity.of("Alpha"), NameIdentity.of("Beta")));
+        MorphsFeature.FillEmpty offer = assertInstanceOf(MorphsFeature.FillEmpty.class,
+                requested.effect().orElseThrow());
+        MorphsFeature.Update filled = feature.dispatch(new MorphsFeature.ApplyFillEmpty(offer.token(),
+                List.of(NameIdentity.of("Alpha"), NameIdentity.of("Beta"))));
 
         assertEquals(List.of(first, second), offer.emptyIdentities());
         assertEquals(3, offer.eligiblePresets().size());
@@ -95,8 +96,8 @@ class MorphsFeatureTest {
                 "NordRace", "000A2C94"));
         MorphsFeature feature = new MorphsFeature(flow,
                 Clock.fixed(Instant.parse("2026-09-02T12:00:00Z"), ZoneOffset.UTC));
-        MorphsFeature.FillEmptyOffer offer = feature.dispatch(new MorphsFeature.RequestFillEmpty())
-                .fillEmptyOffer().orElseThrow();
+        MorphsFeature.FillEmpty offer = assertInstanceOf(MorphsFeature.FillEmpty.class,
+                feature.dispatch(new MorphsFeature.RequestFillEmpty()).effect().orElseThrow());
         MorphsFeature.ApplyFillEmpty apply = new MorphsFeature.ApplyFillEmpty(offer.token(),
                 List.of(NameIdentity.of("Alpha")));
 
@@ -160,14 +161,14 @@ class MorphsFeatureTest {
                 "NordRace", "000A2C94"));
         MorphsFeature feature = new MorphsFeature(flow,
                 Clock.fixed(Instant.parse("2026-09-02T12:00:00Z"), ZoneOffset.UTC));
-        MorphsFeature.FillEmptyOffer offer = feature.dispatch(new MorphsFeature.RequestFillEmpty())
-                .fillEmptyOffer().orElseThrow();
+        MorphsFeature.FillEmpty offer = assertInstanceOf(MorphsFeature.FillEmpty.class,
+                feature.dispatch(new MorphsFeature.RequestFillEmpty()).effect().orElseThrow());
         feature.cancelFillEmpty(offer.token());
         feature.dispatch(new MorphsFeature.ChangeNpcFilter("Nothing matches"));
 
         MorphsFeature.Update empty = feature.dispatch(new MorphsFeature.RequestFillEmpty());
 
-        assertTrue(empty.fillEmptyOffer().isEmpty());
+        assertTrue(empty.effect().isEmpty());
         assertEquals("No NPC in the table is empty!", empty.frame().diagnostics().getFirst().getMessage());
         assertTrue(flow.frame().snapshot().getNpcMorphAssignments().getFirst().getSliderPresetNames().isEmpty());
     }
@@ -183,14 +184,35 @@ class MorphsFeatureTest {
         MorphsFeature.Update withoutPresets = feature.dispatch(new MorphsFeature.RequestFillEmpty());
         flow.apply(SliderPresetEdits.create("Alpha"));
         feature.acceptProjectFrame(flow.frame(), false);
-        MorphsFeature.FillEmptyOffer offer = feature.dispatch(new MorphsFeature.RequestFillEmpty())
-                .fillEmptyOffer().orElseThrow();
+        MorphsFeature.FillEmpty offer = assertInstanceOf(MorphsFeature.FillEmpty.class,
+                feature.dispatch(new MorphsFeature.RequestFillEmpty()).effect().orElseThrow());
 
-        MorphsFeature.Update rejected = feature.respondFillEmpty(offer.token(), List.of(NameIdentity.of("Beta")));
+        MorphsFeature.Update rejected = feature.dispatch(
+                new MorphsFeature.ApplyFillEmpty(offer.token(), List.of(NameIdentity.of("Beta"))));
 
-        assertTrue(withoutPresets.fillEmptyOffer().isEmpty());
+        // Empty selection and duplicate selection also reject inline and release the pending offer.
+        MorphsFeature.FillEmpty emptyOffer = assertInstanceOf(MorphsFeature.FillEmpty.class,
+                feature.dispatch(new MorphsFeature.RequestFillEmpty()).effect().orElseThrow());
+        MorphsFeature.Update emptySelection = feature.dispatch(
+                new MorphsFeature.ApplyFillEmpty(emptyOffer.token(), List.of()));
+        MorphsFeature.FillEmpty dupOffer = assertInstanceOf(MorphsFeature.FillEmpty.class,
+                feature.dispatch(new MorphsFeature.RequestFillEmpty()).effect().orElseThrow());
+        MorphsFeature.Update duplicateSelection = feature.dispatch(new MorphsFeature.ApplyFillEmpty(
+                dupOffer.token(), List.of(NameIdentity.of("Alpha"), NameIdentity.of("alpha"))));
+
+        assertTrue(withoutPresets.effect().isEmpty());
         assertEquals(MorphsFeature.OutcomeKind.REJECTED, withoutPresets.outcomeKind());
+        assertEquals("Create a Slider Preset before filling empty NPC Morph Assignments.",
+                withoutPresets.frame().diagnostics().getFirst().getMessage());
         assertEquals(MorphsFeature.OutcomeKind.REJECTED, rejected.outcomeKind());
+        assertEquals("The selected Slider Preset is no longer eligible for Fill Empty.",
+                rejected.frame().diagnostics().getFirst().getMessage());
+        assertEquals(MorphsFeature.OutcomeKind.REJECTED, emptySelection.outcomeKind());
+        assertEquals("Select at least one Slider Preset to fill empty NPC Morph Assignments.",
+                emptySelection.frame().diagnostics().getFirst().getMessage());
+        assertEquals(MorphsFeature.OutcomeKind.REJECTED, duplicateSelection.outcomeKind());
+        assertEquals("Select each Slider Preset only once.",
+                duplicateSelection.frame().diagnostics().getFirst().getMessage());
         assertTrue(flow.frame().snapshot().getNpcMorphAssignments().getFirst().getSliderPresetNames().isEmpty());
     }
 
@@ -319,10 +341,10 @@ class MorphsFeatureTest {
         MorphsFeature.Update blocked = feature.dispatch(new MorphsFeature.ChangeNpcFilter(""));
         MorphsFeature.Update confirmed = feature.respond(requested.effect().orElseThrow().token(), true);
 
-        assertEquals(MorphsFeature.EffectKind.CONFIRM_CLEAR_VISIBLE_NPCS,
-                requested.effect().orElseThrow().kind());
+        MorphsFeature.ConfirmClearVisibleNpcs clearEffect = assertInstanceOf(
+                MorphsFeature.ConfirmClearVisibleNpcs.class, requested.effect().orElseThrow());
         assertEquals(List.of(new NpcMorphAssignmentIdentity("Companion.esp", "SecondLydia")),
-                requested.effect().orElseThrow().npcIdentities());
+                clearEffect.npcs());
         assertTrue(!blocked.accepted());
         assertEquals(List.of("Companion.esp/ThirdNpc", "Skyrim.esm/HousecarlWhiterun"),
                 projectFlow.frame().snapshot().getNpcMorphAssignments().stream()
@@ -487,12 +509,12 @@ class MorphsFeatureTest {
         feature.dispatch(new MorphsFeature.ChangeFilter("alp"));
 
         MorphsFeature.Update requested = feature.dispatch(new MorphsFeature.RequestClearVisible());
-        MorphsFeature.Effect effect = requested.effect().orElseThrow();
+        MorphsFeature.ConfirmClearVisibleTargets effect = assertInstanceOf(
+                MorphsFeature.ConfirmClearVisibleTargets.class, requested.effect().orElseThrow());
         MorphsFeature.Update blocked = feature.dispatch(new MorphsFeature.ChangeFilter(""));
         MorphsFeature.Update confirmed = feature.respond(effect.token(), true);
 
-        assertEquals(MorphsFeature.EffectKind.CONFIRM_CLEAR_VISIBLE, effect.kind());
-        assertEquals(List.of(NameIdentity.of("Alpha")), effect.identities());
+        assertEquals(List.of(NameIdentity.of("Alpha")), effect.targets());
         assertTrue(requested.accepted());
         assertTrue(!blocked.accepted());
         assertEquals(MorphsFeature.OutcomeKind.CHANGED, confirmed.outcomeKind());
@@ -537,16 +559,19 @@ class MorphsFeatureTest {
         assertTrue(clearedSelection.frame().editor().orElseThrow().assignedSelection().isEmpty());
         assertEquals(NameIdentity.of("All|Female"), renamed.frame().selection().orElseThrow());
         assertTrue(renamed.frame().editor().orElseThrow().assignedSelection().isEmpty());
-        assertEquals(MorphsFeature.EffectKind.CONFIRM_REMOVE_ASSIGNMENT,
-                requestedRemoval.effect().orElseThrow().kind());
+        MorphsFeature.ConfirmRemoveAssignment removeEffect = assertInstanceOf(
+                MorphsFeature.ConfirmRemoveAssignment.class, requestedRemoval.effect().orElseThrow());
+        assertEquals(NameIdentity.of("All|Female"), removeEffect.owner().identity());
+        assertEquals(NameIdentity.of("Delta"), removeEffect.preset());
         assertEquals(List.of("Alpha", "Delta", "Gamma"), cancelledRemoval.frame().editor().orElseThrow()
                 .assignedPresets().stream().map(preset -> preset.getName()).toList());
         assertEquals(NameIdentity.of("Delta"), cancelledRemoval.frame().editor().orElseThrow()
                 .assignedSelection().orElseThrow());
         assertEquals(List.of("Alpha", "Gamma"), removed.frame().editor().orElseThrow().assignedPresets().stream()
                 .map(preset -> preset.getName()).toList());
-        assertEquals(MorphsFeature.EffectKind.CONFIRM_CLEAR_ASSIGNMENTS,
-                requested.effect().orElseThrow().kind());
+        MorphsFeature.ConfirmClearAssignments clearEffect = assertInstanceOf(
+                MorphsFeature.ConfirmClearAssignments.class, requested.effect().orElseThrow());
+        assertEquals(NameIdentity.of("All|Female"), clearEffect.owner().identity());
         assertTrue(cleared.frame().editor().orElseThrow().assignedPresets().isEmpty());
     }
 
@@ -676,8 +701,9 @@ class MorphsFeatureTest {
         MorphsFeature.Update requestedAgain = feature.dispatch(new MorphsFeature.RequestRemove());
         MorphsFeature.Update removed = feature.respond(requestedAgain.effect().orElseThrow().token(), true);
 
-        assertEquals(MorphsFeature.EffectKind.CONFIRM_REMOVE, requested.effect().orElseThrow().kind());
-        assertEquals(List.of(NameIdentity.of("Beta")), requested.effect().orElseThrow().identities());
+        MorphsFeature.ConfirmRemoveTarget removeTarget = assertInstanceOf(
+                MorphsFeature.ConfirmRemoveTarget.class, requested.effect().orElseThrow());
+        assertEquals(NameIdentity.of("Beta"), removeTarget.target());
         assertEquals(NameIdentity.of("Beta"), cancelled.frame().selection().orElseThrow());
         assertEquals(List.of("Alpha"), removed.frame().visibleTargets().stream()
                 .map(target -> target.getName()).toList());
@@ -886,9 +912,10 @@ class MorphsFeatureTest {
 
         feature.dispatch(new MorphsFeature.SelectAssignedSliderPreset(NameIdentity.of("Beta")));
         MorphsFeature.Update removeRequest = feature.dispatch(new MorphsFeature.RemoveAssignedSliderPreset());
-        MorphsFeature.Effect removeEffect = removeRequest.effect().orElseThrow();
-        assertEquals(MorphsFeature.EffectKind.CONFIRM_REMOVE_ASSIGNMENT, removeEffect.kind());
-        assertEquals("Remove Beta from Lydia (Skyrim.esm/HousecarlWhiterun)?", removeEffect.message());
+        MorphsFeature.ConfirmRemoveAssignment removeEffect = assertInstanceOf(
+                MorphsFeature.ConfirmRemoveAssignment.class, removeRequest.effect().orElseThrow());
+        assertEquals(lydia, removeEffect.owner().identity());
+        assertEquals(NameIdentity.of("Beta"), removeEffect.preset());
         MorphsFeature.Update afterRemove = feature.respond(removeEffect.token(), true);
         assertEquals(List.of("Alpha", "Gamma"), afterRemove.frame().editor().orElseThrow().assignedPresets().stream()
                 .map(SliderPresetSnapshot::getName).toList());
@@ -897,12 +924,285 @@ class MorphsFeatureTest {
         assertTrue(afterRemove.frame().editor().orElseThrow().assignedSelection().isEmpty());
 
         MorphsFeature.Update clearRequest = feature.dispatch(new MorphsFeature.RequestClearAssignments());
-        MorphsFeature.Effect clearEffect = clearRequest.effect().orElseThrow();
-        assertEquals(MorphsFeature.EffectKind.CONFIRM_CLEAR_ASSIGNMENTS, clearEffect.kind());
-        assertEquals("Remove every Slider Preset from Lydia (Skyrim.esm/HousecarlWhiterun)?", clearEffect.message());
+        MorphsFeature.ConfirmClearAssignments clearEffect = assertInstanceOf(
+                MorphsFeature.ConfirmClearAssignments.class, clearRequest.effect().orElseThrow());
+        assertEquals(lydia, clearEffect.owner().identity());
         MorphsFeature.Update afterClear = feature.respond(clearEffect.token(), true);
         assertTrue(afterClear.frame().editor().orElseThrow().assignedPresets().isEmpty());
         assertEquals(List.of("Alpha", "Beta", "Gamma"), afterClear.frame().editor().orElseThrow().availablePresets()
                 .stream().map(SliderPresetSnapshot::getName).toList());
+    }
+
+    /**
+     * Every record in the two-level sealed Effect hierarchy validates positive tokens, non-null operands, defensive
+     * immutable copies, and non-empty lists on bulk clears and Fill Empty.
+     */
+    @Test
+    void sealedEffectRecordsEnforceTokenNullDefensiveCopyAndNonEmptyInvariants() {
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSessions.create(emptySettings()));
+        flow.apply(SliderPresetEdits.create("Alpha"));
+        flow.apply(CustomMorphTargetEdits.create("All|Female"));
+        flow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",
+                "NordRace", "000A2C94"));
+        CustomMorphTargetSnapshot targetSnapshot = flow.frame().snapshot().getCustomMorphTargets().getFirst();
+        NpcMorphAssignmentSnapshot npcSnapshot = flow.frame().snapshot().getNpcMorphAssignments().getFirst();
+        SliderPresetSnapshot presetSnapshot = flow.frame().snapshot().getSliderPresets().getFirst();
+        NameIdentity targetId = NameIdentity.of("All|Female");
+        NameIdentity presetId = NameIdentity.of("Alpha");
+        NpcMorphAssignmentIdentity npcId = new NpcMorphAssignmentIdentity("Skyrim.esm", "HousecarlWhiterun");
+        MorphsFeature.SelectedOwner targetOwner = new MorphsFeature.SelectedOwner.CustomMorphTarget(targetSnapshot);
+        MorphsFeature.SelectedOwner npcOwner = new MorphsFeature.SelectedOwner.NpcMorphAssignment(npcSnapshot);
+
+        // ConfirmRemoveTarget
+        assertThrows(IllegalArgumentException.class, () -> new MorphsFeature.ConfirmRemoveTarget(0, targetId));
+        assertThrows(IllegalArgumentException.class, () -> new MorphsFeature.ConfirmRemoveTarget(-3, targetId));
+        assertThrows(NullPointerException.class, () -> new MorphsFeature.ConfirmRemoveTarget(1, null));
+        MorphsFeature.ConfirmRemoveTarget removeTarget = new MorphsFeature.ConfirmRemoveTarget(1, targetId);
+        assertInstanceOf(MorphsFeature.Confirm.class, removeTarget);
+        assertEquals(1, removeTarget.token());
+        assertEquals(targetId, removeTarget.target());
+
+        // ConfirmRemoveNpc
+        assertThrows(IllegalArgumentException.class, () -> new MorphsFeature.ConfirmRemoveNpc(0, npcSnapshot));
+        assertThrows(NullPointerException.class, () -> new MorphsFeature.ConfirmRemoveNpc(1, null));
+        MorphsFeature.ConfirmRemoveNpc removeNpc = new MorphsFeature.ConfirmRemoveNpc(2, npcSnapshot);
+        assertInstanceOf(MorphsFeature.Confirm.class, removeNpc);
+        assertSame(npcSnapshot, removeNpc.npc());
+
+        // ConfirmClearVisibleTargets
+        List<NameIdentity> mutableTargets = new ArrayList<>(List.of(targetId));
+        List<NameIdentity> nullElementTargets = new ArrayList<>();
+        nullElementTargets.add(null);
+        assertThrows(IllegalArgumentException.class,
+                () -> new MorphsFeature.ConfirmClearVisibleTargets(0, List.of(targetId)));
+        assertThrows(NullPointerException.class, () -> new MorphsFeature.ConfirmClearVisibleTargets(1, null));
+        assertThrows(IllegalArgumentException.class, () -> new MorphsFeature.ConfirmClearVisibleTargets(1, List.of()));
+        assertThrows(NullPointerException.class,
+                () -> new MorphsFeature.ConfirmClearVisibleTargets(1, nullElementTargets));
+        MorphsFeature.ConfirmClearVisibleTargets clearTargets =
+                new MorphsFeature.ConfirmClearVisibleTargets(3, mutableTargets);
+        mutableTargets.clear();
+        assertInstanceOf(MorphsFeature.Confirm.class, clearTargets);
+        assertEquals(List.of(targetId), clearTargets.targets());
+        assertThrows(UnsupportedOperationException.class, () -> clearTargets.targets().add(targetId));
+
+        // ConfirmClearVisibleNpcs
+        List<NpcMorphAssignmentIdentity> mutableNpcs = new ArrayList<>(List.of(npcId));
+        List<NpcMorphAssignmentIdentity> nullElementNpcs = new ArrayList<>();
+        nullElementNpcs.add(null);
+        assertThrows(IllegalArgumentException.class,
+                () -> new MorphsFeature.ConfirmClearVisibleNpcs(0, List.of(npcId)));
+        assertThrows(NullPointerException.class, () -> new MorphsFeature.ConfirmClearVisibleNpcs(1, null));
+        assertThrows(IllegalArgumentException.class, () -> new MorphsFeature.ConfirmClearVisibleNpcs(1, List.of()));
+        assertThrows(NullPointerException.class,
+                () -> new MorphsFeature.ConfirmClearVisibleNpcs(1, nullElementNpcs));
+        MorphsFeature.ConfirmClearVisibleNpcs clearNpcs = new MorphsFeature.ConfirmClearVisibleNpcs(4, mutableNpcs);
+        mutableNpcs.clear();
+        assertInstanceOf(MorphsFeature.Confirm.class, clearNpcs);
+        assertEquals(List.of(npcId), clearNpcs.npcs());
+        assertThrows(UnsupportedOperationException.class, () -> clearNpcs.npcs().add(npcId));
+
+        // ConfirmRemoveAssignment
+        assertThrows(IllegalArgumentException.class,
+                () -> new MorphsFeature.ConfirmRemoveAssignment(0, targetOwner, presetId));
+        assertThrows(NullPointerException.class,
+                () -> new MorphsFeature.ConfirmRemoveAssignment(1, null, presetId));
+        assertThrows(NullPointerException.class,
+                () -> new MorphsFeature.ConfirmRemoveAssignment(1, targetOwner, null));
+        MorphsFeature.ConfirmRemoveAssignment removeAssignment =
+                new MorphsFeature.ConfirmRemoveAssignment(5, npcOwner, presetId);
+        assertInstanceOf(MorphsFeature.Confirm.class, removeAssignment);
+        assertEquals(npcOwner, removeAssignment.owner());
+        assertEquals(presetId, removeAssignment.preset());
+
+        // ConfirmClearAssignments
+        assertThrows(IllegalArgumentException.class, () -> new MorphsFeature.ConfirmClearAssignments(0, targetOwner));
+        assertThrows(NullPointerException.class, () -> new MorphsFeature.ConfirmClearAssignments(1, null));
+        MorphsFeature.ConfirmClearAssignments clearAssignments =
+                new MorphsFeature.ConfirmClearAssignments(6, targetOwner);
+        assertInstanceOf(MorphsFeature.Confirm.class, clearAssignments);
+        assertEquals(targetOwner, clearAssignments.owner());
+
+        // FillEmpty
+        List<NpcMorphAssignmentIdentity> mutableFillNpcs = new ArrayList<>(List.of(npcId));
+        List<SliderPresetSnapshot> mutablePresets = new ArrayList<>(List.of(presetSnapshot));
+        List<SliderPresetSnapshot> nullElementPresets = new ArrayList<>();
+        nullElementPresets.add(null);
+        assertThrows(IllegalArgumentException.class,
+                () -> new MorphsFeature.FillEmpty(0, List.of(npcId), List.of(presetSnapshot)));
+        assertThrows(NullPointerException.class, () -> new MorphsFeature.FillEmpty(1, null, List.of(presetSnapshot)));
+        assertThrows(IllegalArgumentException.class,
+                () -> new MorphsFeature.FillEmpty(1, List.of(), List.of(presetSnapshot)));
+        assertThrows(NullPointerException.class,
+                () -> new MorphsFeature.FillEmpty(1, nullElementNpcs, List.of(presetSnapshot)));
+        assertThrows(NullPointerException.class, () -> new MorphsFeature.FillEmpty(1, List.of(npcId), null));
+        assertThrows(IllegalArgumentException.class, () -> new MorphsFeature.FillEmpty(1, List.of(npcId), List.of()));
+        assertThrows(NullPointerException.class,
+                () -> new MorphsFeature.FillEmpty(1, List.of(npcId), nullElementPresets));
+        MorphsFeature.FillEmpty fillEmpty = new MorphsFeature.FillEmpty(7, mutableFillNpcs, mutablePresets);
+        mutableFillNpcs.clear();
+        mutablePresets.clear();
+        MorphsFeature.Effect fillAsEffect = fillEmpty;
+        assertFalse(fillAsEffect instanceof MorphsFeature.Confirm);
+        assertEquals(7, fillEmpty.token());
+        assertEquals(List.of(npcId), fillEmpty.emptyIdentities());
+        assertEquals(List.of(presetSnapshot), fillEmpty.eligiblePresets());
+        assertThrows(UnsupportedOperationException.class, () -> fillEmpty.emptyIdentities().add(npcId));
+        assertThrows(UnsupportedOperationException.class, () -> fillEmpty.eligiblePresets().add(presetSnapshot));
+    }
+
+    /**
+     * One pendingEffect slot enforces strict cross-kind token gating: Fill Empty operations reject and preserve a
+     * pending Confirm, confirmation responses reject and preserve a pending Fill Empty, and unrelated intents stay
+     * blocked until the matching effect resolves. Confirmation requests preserve diagnostics while RequestFillEmpty
+     * clears prior diagnostics on offer.
+     */
+    @Test
+    void crossKindTokenRejectionPreservesPendingEffectAndDiagnosticsFollowRequestRules() {
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSessions.create(emptySettings()));
+        flow.apply(SliderPresetEdits.create("Alpha"));
+        flow.apply(CustomMorphTargetEdits.create("TargetOne"));
+        flow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",
+                "NordRace", "000A2C94"));
+        MorphsFeature feature = new MorphsFeature(flow,
+                Clock.fixed(Instant.parse("2026-09-02T12:00:00Z"), ZoneOffset.UTC));
+        NpcMorphAssignmentIdentity lydia = new NpcMorphAssignmentIdentity("Skyrim.esm", "HousecarlWhiterun");
+
+        // Seed a validation diagnostic; confirmation requests must retain it.
+        MorphsFeature.Update rejectedCreate = feature.dispatch(new MorphsFeature.Create("   "));
+        assertFalse(rejectedCreate.frame().diagnostics().isEmpty());
+
+        feature.dispatch(new MorphsFeature.SelectNpc(lydia));
+        MorphsFeature.Update removeNpcRequest = feature.dispatch(new MorphsFeature.RequestRemoveNpc());
+        MorphsFeature.ConfirmRemoveNpc confirmNpc = assertInstanceOf(
+                MorphsFeature.ConfirmRemoveNpc.class, removeNpcRequest.effect().orElseThrow());
+        assertEquals("Lydia", confirmNpc.npc().getDisplayName());
+        assertEquals(rejectedCreate.frame().diagnostics(), removeNpcRequest.frame().diagnostics());
+
+        // Cross-kind Fill Empty calls and stale confirmation tokens must be rejected WITHOUT clearing pending Confirm.
+        assertFalse(feature.cancelFillEmpty(confirmNpc.token()).accepted());
+        assertFalse(feature.dispatch(new MorphsFeature.ApplyFillEmpty(
+                confirmNpc.token(), List.of(NameIdentity.of("Alpha")))).accepted());
+        assertFalse(feature.respond(confirmNpc.token() + 99, true).accepted());
+        assertFalse(feature.dispatch(new MorphsFeature.Select(NameIdentity.of("TargetOne"))).accepted());
+        assertFalse(feature.dispatch(new MorphsFeature.RequestFillEmpty()).accepted());
+
+        // Original confirmation is still live and can be cancelled cleanly.
+        assertTrue(feature.respond(confirmNpc.token(), false).accepted());
+        assertFalse(feature.respond(confirmNpc.token(), true).accepted());
+
+        // RequestFillEmpty clears prior diagnostics when emitting FillEmpty.
+        MorphsFeature.Update fillRequest = feature.dispatch(new MorphsFeature.RequestFillEmpty());
+        MorphsFeature.FillEmpty fillEmpty = assertInstanceOf(
+                MorphsFeature.FillEmpty.class, fillRequest.effect().orElseThrow());
+        assertTrue(fillRequest.frame().diagnostics().isEmpty());
+        assertEquals(List.of(lydia), fillEmpty.emptyIdentities());
+
+        // Cross-kind confirm responses and mismatched Fill Empty tokens must reject WITHOUT clearing pending FillEmpty.
+        assertFalse(feature.respond(fillEmpty.token(), true).accepted());
+        assertFalse(feature.respond(fillEmpty.token(), false).accepted());
+        assertFalse(feature.cancelFillEmpty(fillEmpty.token() + 99).accepted());
+        assertFalse(feature.dispatch(new MorphsFeature.ApplyFillEmpty(
+                fillEmpty.token() + 99, List.of(NameIdentity.of("Alpha")))).accepted());
+        assertFalse(feature.dispatch(new MorphsFeature.Select(NameIdentity.of("TargetOne"))).accepted());
+        assertFalse(feature.dispatch(new MorphsFeature.RequestRemoveNpc()).accepted());
+
+        // Original Fill Empty offer is still live and applies through gated ApplyFillEmpty dispatch.
+        MorphsFeature.Update applied = feature.dispatch(new MorphsFeature.ApplyFillEmpty(
+                fillEmpty.token(), List.of(NameIdentity.of("Alpha"))));
+        assertTrue(applied.accepted());
+        assertEquals(MorphsFeature.OutcomeKind.CHANGED, applied.outcomeKind());
+        assertEquals(List.of("Alpha"), flow.frame().snapshot().getNpcMorphAssignments().getFirst()
+                .getSliderPresetNames());
+        assertFalse(feature.cancelFillEmpty(fillEmpty.token()).accepted());
+
+        // Confirming ConfirmRemoveNpc deletes the captured NPC and clears selection without retargeting.
+        feature.dispatch(new MorphsFeature.SelectNpc(lydia));
+        MorphsFeature.ConfirmRemoveNpc removeNpc = assertInstanceOf(MorphsFeature.ConfirmRemoveNpc.class,
+                feature.dispatch(new MorphsFeature.RequestRemoveNpc()).effect().orElseThrow());
+        MorphsFeature.Update removedNpc = feature.respond(removeNpc.token(), true);
+        assertTrue(removedNpc.accepted());
+        assertEquals(MorphsFeature.OutcomeKind.CHANGED, removedNpc.outcomeKind());
+        assertTrue(flow.frame().snapshot().getNpcMorphAssignments().isEmpty());
+        assertTrue(removedNpc.frame().npcSelection().isEmpty());
+    }
+
+    /**
+     * Project replacement (resetSelection = true) invalidates both a pending Confirm and a pending Fill Empty so
+     * stale tokens cannot mutate the new Project, while a non-replacement external update (resetSelection = false)
+     * preserves both pending effects against their frozen operands.
+     */
+    @Test
+    void projectReplacementInvalidatesPendingEffectsWhileExternalUpdatesPreserveThem() {
+        WorkbenchProjectFlow flow = new WorkbenchProjectFlow("BS2BG Preview", ProjectSessions.create(emptySettings()));
+        flow.apply(SliderPresetEdits.create("Alpha"));
+        flow.apply(CustomMorphTargetEdits.create("TargetA"));
+        flow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",
+                "NordRace", "000A2C94"));
+        MorphsFeature feature = new MorphsFeature(flow,
+                Clock.fixed(Instant.parse("2026-09-02T12:00:00Z"), ZoneOffset.UTC));
+        feature.dispatch(new MorphsFeature.Select(NameIdentity.of("TargetA")));
+
+        // 1. Non-replacement external update preserves a pending Confirm; confirming acts on frozen operand.
+        MorphsFeature.ConfirmRemoveTarget firstConfirm = assertInstanceOf(
+                MorphsFeature.ConfirmRemoveTarget.class,
+                feature.dispatch(new MorphsFeature.RequestRemove()).effect().orElseThrow());
+        flow.apply(CustomMorphTargetEdits.create("TargetB"));
+        feature.acceptProjectFrame(flow.frame(), false);
+        assertFalse(feature.dispatch(new MorphsFeature.Select(NameIdentity.of("TargetB"))).accepted());
+        assertTrue(feature.respond(firstConfirm.token(), true).accepted());
+        assertEquals(List.of("TargetB"), flow.frame().snapshot().getCustomMorphTargets().stream()
+                .map(CustomMorphTargetSnapshot::getName).toList());
+
+        // 2. Project replacement invalidates a pending Confirm even if the new Project recreates the same target.
+        feature.dispatch(new MorphsFeature.Select(NameIdentity.of("TargetB")));
+        MorphsFeature.ConfirmRemoveTarget replacedConfirm = assertInstanceOf(
+                MorphsFeature.ConfirmRemoveTarget.class,
+                feature.dispatch(new MorphsFeature.RequestRemove()).effect().orElseThrow());
+        WorkbenchProjectFlow.Update firstNew = flow.request(WorkbenchProjectFlow.Intent.NEW);
+        flow.respond(firstNew.effect().orElseThrow().token(), WorkbenchProjectFlow.Response.discard());
+        flow.apply(SliderPresetEdits.create("Alpha"));
+        flow.apply(CustomMorphTargetEdits.create("TargetB"));
+        flow.apply(NpcMorphAssignmentEdits.create("Lydia", "Skyrim.esm", "HousecarlWhiterun",
+                "NordRace", "000A2C94"));
+        feature.acceptProjectFrame(flow.frame(), true);
+
+        assertFalse(feature.respond(replacedConfirm.token(), true).accepted());
+        assertEquals(List.of("TargetB"), flow.frame().snapshot().getCustomMorphTargets().stream()
+                .map(CustomMorphTargetSnapshot::getName).toList());
+        assertTrue(feature.dispatch(new MorphsFeature.Select(NameIdentity.of("TargetB"))).accepted());
+
+        // 3. Non-replacement external update preserves a pending FillEmpty; ApplyFillEmpty fills only frozen NPCs.
+        MorphsFeature.FillEmpty preservedFill = assertInstanceOf(
+                MorphsFeature.FillEmpty.class,
+                feature.dispatch(new MorphsFeature.RequestFillEmpty()).effect().orElseThrow());
+        flow.apply(NpcMorphAssignmentEdits.create("Aela", "Skyrim.esm", "Aela01", "NordRace", "0000A123"));
+        feature.acceptProjectFrame(flow.frame(), false);
+        assertFalse(feature.dispatch(new MorphsFeature.Select(NameIdentity.of("TargetB"))).accepted());
+        assertTrue(feature.dispatch(new MorphsFeature.ApplyFillEmpty(
+                preservedFill.token(), List.of(NameIdentity.of("Alpha")))).accepted());
+        assertEquals(List.of("Alpha"), flow.frame().snapshot().getNpcMorphAssignments().stream()
+                .filter(npc -> npc.getEditorId().equals("HousecarlWhiterun")).findFirst().orElseThrow()
+                .getSliderPresetNames());
+        assertTrue(flow.frame().snapshot().getNpcMorphAssignments().stream()
+                .filter(npc -> npc.getEditorId().equals("Aela01")).findFirst().orElseThrow()
+                .getSliderPresetNames().isEmpty());
+
+        // 4. Project replacement invalidates a pending FillEmpty so ApplyFillEmpty and cancelFillEmpty reject as stale.
+        MorphsFeature.FillEmpty replacedFill = assertInstanceOf(
+                MorphsFeature.FillEmpty.class,
+                feature.dispatch(new MorphsFeature.RequestFillEmpty()).effect().orElseThrow());
+        WorkbenchProjectFlow.Update secondNew = flow.request(WorkbenchProjectFlow.Intent.NEW);
+        flow.respond(secondNew.effect().orElseThrow().token(), WorkbenchProjectFlow.Response.discard());
+        flow.apply(SliderPresetEdits.create("Alpha"));
+        flow.apply(NpcMorphAssignmentEdits.create("Aela", "Skyrim.esm", "Aela01", "NordRace", "0000A123"));
+        feature.acceptProjectFrame(flow.frame(), true);
+
+        assertFalse(feature.dispatch(new MorphsFeature.ApplyFillEmpty(
+                replacedFill.token(), List.of(NameIdentity.of("Alpha")))).accepted());
+        assertFalse(feature.cancelFillEmpty(replacedFill.token()).accepted());
+        assertTrue(flow.frame().snapshot().getNpcMorphAssignments().getFirst().getSliderPresetNames().isEmpty());
+        assertTrue(feature.dispatch(new MorphsFeature.SelectNpc(
+                new NpcMorphAssignmentIdentity("Skyrim.esm", "Aela01"))).accepted());
     }
 }
