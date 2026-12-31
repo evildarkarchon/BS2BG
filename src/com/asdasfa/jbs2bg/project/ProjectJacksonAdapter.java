@@ -149,29 +149,21 @@ final class ProjectJacksonAdapter {
         String decoded = new String(sourceBytes, charset);
         operation.checkCancellation();
         operation.report(ProjectOperationProgress.indeterminate("Parsing Project"));
-        Reader reader = null;
+        ParsedProject parsed;
         // Parse detected text directly so the 64 MiB source limit is not applied again after UTF-8 expansion.
         try (JsonParser parser = JacksonJson.projectReaderFactory()
                 .createParser(ObjectReadContext.empty(), decoded)) {
-            reader = new Reader(parser, normalizedSource.toString(), settings, operation);
-            ParsedProject parsed = readDocument(reader);
-            operation.report(ProjectOperationProgress.indeterminate("Validating Project"));
-            operation.checkCancellation();
-            Candidate candidate = finishCandidate(normalizedSource, parsed);
-            operation.checkCancellation();
-            return candidate;
+            parsed = readDocument(parser, normalizedSource.toString(), settings, operation);
         } catch (ProjectFormatException exception) {
             throw exception;
         } catch (JacksonException exception) {
-            String path = reader == null ? "/" : reader.failurePath();
-            TokenStreamLocation location = exception.getLocation();
-            if (location == null && reader != null)
-                location = reader.location();
-            String code = JacksonJson.isConstraintFailure(exception)
-                    ? ProjectDiagnosticCodes.PROJECT_JSON_RESOURCE_LIMIT
-                    : ProjectDiagnosticCodes.PROJECT_JSON_MALFORMED;
-            throw failure(code, normalizedSource.toString(), path, location, exception.getOriginalMessage());
+            throw jacksonFailure(exception, normalizedSource.toString(), "/", null);
         }
+        operation.report(ProjectOperationProgress.indeterminate("Validating Project"));
+        operation.checkCancellation();
+        Candidate candidate = finishCandidate(normalizedSource, parsed);
+        operation.checkCancellation();
+        return candidate;
     }
 
     /**
@@ -206,6 +198,21 @@ final class ProjectJacksonAdapter {
                     "Project output exceeds the 64 MiB document limit.");
         }
         return output.toByteArray();
+    }
+
+    /**
+     * Parses one complete Project token stream while the parser remains open for diagnostic path
+     * and missing-location fallback. Some Jackson constraint exceptions omit their own location,
+     * so translating inside this lifetime preserves the live parser coordinate before {@code close()}.
+     */
+    private static ParsedProject readDocument(JsonParser parser, String source, Settings.Snapshot settings,
+                                              ProjectOperationContext operation) {
+        Reader reader = new Reader(parser, source, settings, operation);
+        try {
+            return readDocument(reader);
+        } catch (JacksonException exception) {
+            throw jacksonFailure(exception, source, reader.failurePath(), parser);
+        }
     }
 
     /**
@@ -888,6 +895,24 @@ final class ProjectJacksonAdapter {
      */
     private static int column(TokenStreamLocation location) {
         return location == null ? 0 : Math.max(1, location.getColumnNr());
+    }
+
+    /**
+     * Translates a Jackson syntax or constraint failure into the stable Project diagnostic vocabulary,
+     * resolving missing exception coordinates from the open parser when available.
+     *
+     * @param exception Jackson syntax or stream-constraint failure
+     * @param source    normalized source description
+     * @param path      escaped diagnostic path for the failure
+     * @param parser    open parser for missing-location fallback, or {@code null} outside its lifetime
+     */
+    private static ProjectFormatException jacksonFailure(JacksonException exception, String source, String path,
+                                                         JsonParser parser) {
+        String code = JacksonJson.isConstraintFailure(exception)
+                ? ProjectDiagnosticCodes.PROJECT_JSON_RESOURCE_LIMIT
+                : ProjectDiagnosticCodes.PROJECT_JSON_MALFORMED;
+        return failure(code, source, path, JacksonJson.bestLocation(exception, parser),
+                exception.getOriginalMessage());
     }
 
     /**

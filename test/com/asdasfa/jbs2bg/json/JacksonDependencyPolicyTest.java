@@ -183,4 +183,24 @@ final class JacksonDependencyPolicyTest {
             assertEquals(INTERNAL_POLICY_CALLERS.stream().sorted().toList(), callers);
         }
     }
+
+    /**
+     * Verifies the retired parallel JSON validator exception stays deleted and the
+     * internal json package retains only its shared factory and profile types.
+     */
+    @Test
+    void keepsJsonPackageCollapsedToSharedFactoryAndProfileTypes() throws IOException {
+        assertFalse(Files.exists(Path.of("src/com/asdasfa/jbs2bg/json/JsonFormatException.java")));
+        try (var sources = Files.walk(Path.of("src/com/asdasfa/jbs2bg/json"))) {
+            List<String> jsonSources = sources
+                    .filter(path -> path.toString().endsWith(".java"))
+                    .map(path -> path.toString().replace('\\', '/'))
+                    .sorted()
+                    .toList();
+
+            assertEquals(List.of(
+                    "src/com/asdasfa/jbs2bg/json/JacksonJson.java",
+                    "src/com/asdasfa/jbs2bg/json/JsonProfile.java"), jsonSources);
+        }
+    }
 }

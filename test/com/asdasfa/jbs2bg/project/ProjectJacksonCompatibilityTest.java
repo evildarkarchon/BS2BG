@@ -6,9 +6,13 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.BufferedWriter;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.charset.StandardCharsets;
+import java.nio.file.StandardOpenOption;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -592,6 +596,17 @@ final class ProjectJacksonCompatibilityTest {
     }
 
     /**
+     * Loads the permanent Project resource-limit oracle descriptor.
+     */
+    private static Properties loadResourceLimits() throws Exception {
+        Properties limits = new Properties();
+        try (java.io.Reader descriptor = Files.newBufferedReader(FIXTURE_ROOT.resolve("resource-limits.properties"))) {
+            limits.load(descriptor);
+        }
+        return limits;
+    }
+
+    /**
      * The practical numeric-lexeme fixture proves the owned 128-character stream constraint.
      */
     @Test
@@ -609,15 +624,106 @@ final class ProjectJacksonCompatibilityTest {
     }
 
     /**
+     * A null-location stream-constraint failure resolves coordinates from the still-open parser
+     * on the failing token's line rather than a prior token or post-close buffer end.
+     */
+    @Test
+    void streamConstraintFailureOnNewLineReportsOpenParserCoordinates() throws Exception {
+        int maximumTextBytes = Integer.parseInt(loadResourceLimits().getProperty("maximumTextUtf8Bytes"));
+        String oversizedName = "a".repeat(maximumTextBytes + 1);
+        String failingLine = "    \"" + oversizedName + "\": {\"isUUNP\":false,\"SetSliders\":[]}";
+        String document = "{\n"
+                + "  \"SliderPresets\": {\n"
+                + failingLine + "\n"
+                + "  },\n"
+                + "  \"CustomMorphTargets\": {},\n"
+                + "  \"MorphedNPCs\": {}\n"
+                + "}\n";
+        Path source = temporaryDirectory.resolve("resource-name-stream-constraint.jbs2bg");
+        Files.writeString(source, document);
+
+        ProjectJacksonAdapter.ProjectFormatException exception = assertThrows(
+                ProjectJacksonAdapter.ProjectFormatException.class, () -> ProjectJacksonAdapter.read(source,
+                        settings.snapshot()));
+
+        assertEquals(ProjectDiagnosticCodes.PROJECT_JSON_RESOURCE_LIMIT, exception.code());
+        assertEquals("/SliderPresets", exception.path());
+        assertEquals(source.toAbsolutePath().normalize().toString(), exception.source());
+        assertEquals(3, exception.line());
+        assertTrue(exception.column() > 0 && exception.column() <= failingLine.length(),
+                () -> "Expected open-parser column within failing line, got " + exception.column());
+        assertNull(exception.getCause());
+    }
+
+    /**
+     * Exact document-byte limits reject an oversized Project source before reading its payload.
+     */
+    @Test
+    void documentBeyondOwnedByteLimitReportsResourceFailure() throws Exception {
+        long maximumDocumentBytes = Long.parseLong(loadResourceLimits().getProperty("maximumDocumentBytes"));
+        Path source = temporaryDirectory.resolve("resource-document-too-large.jbs2bg");
+        try (FileChannel channel = FileChannel.open(source, StandardOpenOption.CREATE_NEW,
+                StandardOpenOption.WRITE)) {
+            channel.position(maximumDocumentBytes);
+            channel.write(ByteBuffer.wrap(new byte[]{0}));
+        }
+        assertEquals(maximumDocumentBytes + 1L, Files.size(source));
+
+        ProjectJacksonAdapter.ProjectFormatException exception = assertThrows(
+                ProjectJacksonAdapter.ProjectFormatException.class, () -> ProjectJacksonAdapter.read(source,
+                        settings.snapshot()));
+
+        assertEquals(ProjectDiagnosticCodes.PROJECT_JSON_RESOURCE_LIMIT, exception.code());
+        assertEquals("/", exception.path());
+        assertEquals(source.toAbsolutePath().normalize().toString(), exception.source());
+        assertEquals(1, exception.line());
+        assertEquals(1, exception.column());
+        assertNull(exception.getCause());
+    }
+
+    /**
+     * Token-count limits reject a valid-prefix Project under 64 MiB and resolve live parser coordinates.
+     */
+    @Test
+    void tokenCountBeyondOwnedLimitReportsResourceFailure() throws Exception {
+        Properties limits = loadResourceLimits();
+        long maximumDocumentBytes = Long.parseLong(limits.getProperty("maximumDocumentBytes"));
+        int maximumTokens = Integer.parseInt(limits.getProperty("maximumTokens"));
+        int tokensPerNpc = 14;
+        int npcEntries = (maximumTokens / tokensPerNpc) + 1;
+        Path source = temporaryDirectory.resolve("resource-tokens-too-many.jbs2bg");
+        try (BufferedWriter writer = Files.newBufferedWriter(source, StandardCharsets.UTF_8)) {
+            writer.write("{\"SliderPresets\":{},\"CustomMorphTargets\":{},\"MorphedNPCs\":{\n");
+            for (int index = 0; index < npcEntries; index++) {
+                if (index > 0)
+                    writer.write(",\n");
+                writer.write("\"n\":{\"Mod\":\"m\",\"EditorId\":\"");
+                writer.write(Integer.toString(index, 36));
+                writer.write("\",\"Race\":\"r\",\"FormId\":\"1\",\"SliderPresets\":[]}");
+            }
+            writer.write("\n}}");
+        }
+        assertTrue(Files.size(source) < maximumDocumentBytes);
+
+        ProjectJacksonAdapter.ProjectFormatException exception = assertThrows(
+                ProjectJacksonAdapter.ProjectFormatException.class, () -> ProjectJacksonAdapter.read(source,
+                        settings.snapshot()));
+
+        assertEquals(ProjectDiagnosticCodes.PROJECT_JSON_RESOURCE_LIMIT, exception.code());
+        assertTrue(exception.path().startsWith("/MorphedNPCs"), () -> "Unexpected path: " + exception.path());
+        assertEquals(source.toAbsolutePath().normalize().toString(), exception.source());
+        assertTrue(exception.line() > 1, () -> "Expected multi-line NPC coordinate, got line " + exception.line());
+        assertTrue(exception.column() > 0 && exception.column() <= 100,
+                () -> "Expected open-parser column within compact NPC line, got " + exception.column());
+        assertNull(exception.getCause());
+    }
+
+    /**
      * UTF-8 byte limits reject supplementary text before a candidate can publish.
      */
     @Test
     void supplementaryStringBeyondOwnedUtf8LimitReportsResourceFailure() throws Exception {
-        Properties limits = new Properties();
-        try (java.io.Reader descriptor = Files.newBufferedReader(FIXTURE_ROOT.resolve("resource-limits.properties"))) {
-            limits.load(descriptor);
-        }
-        int maximumBytes = Integer.parseInt(limits.getProperty("maximumTextUtf8Bytes"));
+        int maximumBytes = Integer.parseInt(loadResourceLimits().getProperty("maximumTextUtf8Bytes"));
         String oversizedName = "😀".repeat(maximumBytes / 4 + 1);
         Path source = temporaryDirectory.resolve("resource-string-too-long.jbs2bg");
         Files.writeString(source,
@@ -632,6 +738,33 @@ final class ProjectJacksonCompatibilityTest {
 
         assertEquals(ProjectDiagnosticCodes.PROJECT_JSON_RESOURCE_LIMIT, exception.code());
         assertEquals("/SliderPresets/Wide/SetSliders/0/name", exception.path());
+    }
+
+    /**
+     * UTF-8 byte limits reject supplementary Slider Preset member names even when UTF-16 length fits Jackson's cap.
+     */
+    @Test
+    void supplementaryMemberNameBeyondOwnedUtf8LimitReportsResourceFailure() throws Exception {
+        int maximumBytes = Integer.parseInt(loadResourceLimits().getProperty("maximumTextUtf8Bytes"));
+        String oversizedName = "😀".repeat(maximumBytes / 4 + 1);
+        assertTrue(oversizedName.length() <= maximumBytes);
+        assertTrue(oversizedName.getBytes(StandardCharsets.UTF_8).length > maximumBytes);
+        Path source = temporaryDirectory.resolve("resource-member-name-too-long.jbs2bg");
+        Files.writeString(source,
+                "{\"SliderPresets\":{\"" + oversizedName
+                        + "\":{\"isUUNP\":false,\"SetSliders\":[]}},"
+                        + "\"CustomMorphTargets\":{},\"MorphedNPCs\":{}}");
+
+        ProjectJacksonAdapter.ProjectFormatException exception = assertThrows(
+                ProjectJacksonAdapter.ProjectFormatException.class, () -> ProjectJacksonAdapter.read(source,
+                        settings.snapshot()));
+
+        assertEquals(ProjectDiagnosticCodes.PROJECT_JSON_RESOURCE_LIMIT, exception.code());
+        assertTrue(exception.path().startsWith("/SliderPresets/"));
+        assertEquals(source.toAbsolutePath().normalize().toString(), exception.source());
+        assertTrue(exception.line() > 0);
+        assertTrue(exception.column() > 0);
+        assertNull(exception.getCause());
     }
 
     /**

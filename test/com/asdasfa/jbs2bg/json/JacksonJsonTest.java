@@ -1,168 +1,231 @@
 package com.asdasfa.jbs2bg.json;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.Properties;
 
 import org.junit.jupiter.api.Test;
 
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonGenerator;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.ObjectReadContext;
+import tools.jackson.core.ObjectWriteContext;
+import tools.jackson.core.StreamReadConstraints;
+import tools.jackson.core.TokenStreamLocation;
+import tools.jackson.core.exc.StreamConstraintsException;
+
 /**
- * Verifies the repository-owned strict Jackson profiles independently of production routing.
+ * Verifies the repository-owned Jackson factory, constraint, escaping, and location-fallback contract.
  */
 final class JacksonJsonTest {
+    private static final Path PROJECT_RESOURCE_LIMITS =
+            Path.of("test-resources", "json-oracles", "project", "resource-limits.properties");
 
     /**
-     * Verifies one Settings payload rejects through the stable resource-limit translation.
+     * Loads the repository-owned Project resource-limit oracle properties.
      */
-    private static void assertResourceLimit(byte[] document) {
-        assertResourceLimit(JsonProfile.SETTINGS, document);
-    }
-
-    /**
-     * Verifies one payload rejects through the selected profile's stable resource-limit translation.
-     */
-    private static void assertResourceLimit(JsonProfile profile, byte[] document) {
-        JsonFormatException exception = assertThrows(JsonFormatException.class,
-                () -> JacksonJson.validate("limited.json", profile, document));
-
-        assertEquals("JSON_RESOURCE_LIMIT", exception.code());
-        assertEquals("limited.json", exception.source());
-        assertTrue(exception.line() > 0);
-        assertTrue(exception.column() > 0);
-    }
-
-    /**
-     * Exact duplicates reject at the escaped member path with one-based source coordinates.
-     */
-    @Test
-    void duplicateMemberReportsStablePathAndCoordinates() {
-        JsonFormatException exception = assertThrows(JsonFormatException.class,
-                () -> JacksonJson.validate("fixture.json", JsonProfile.PROJECT,
-                        "{\"SliderPresets\":{},\"SliderPresets\":{}}".getBytes(StandardCharsets.UTF_8)));
-
-        assertEquals("JSON_MEMBER_DUPLICATE", exception.code());
-        assertEquals("/SliderPresets", exception.path());
-        assertEquals(1, exception.line());
-        assertTrue(exception.column() > 1);
-    }
-
-    /**
-     * The one legacy display-name map permits repeats without weakening any other object.
-     */
-    @Test
-    void projectProfileAllowsOnlyTheLegacyRepeatedNpcDisplayNameLocation() {
-        byte[] repeatedNpcNames = ("""
-                {"SliderPresets":{},"CustomMorphTargets":{},"MorphedNPCs":{
-                  "Guard":{},"Guard":{}
-                }}""").getBytes(StandardCharsets.UTF_8);
-
-        assertDoesNotThrow(() -> JacksonJson.validate("fixture.jbs2bg", JsonProfile.PROJECT,
-                repeatedNpcNames));
-    }
-
-    /**
-     * Array indexes and RFC 6901 escaping remain stable when a nested duplicate is diagnosed.
-     */
-    @Test
-    void nestedDuplicateReportsEscapedArrayMemberPath() {
-        JsonFormatException exception = assertThrows(JsonFormatException.class,
-                () -> JacksonJson.validate("fixture.json", JsonProfile.SETTINGS,
-                        "{\"array\":[{\"a/b~c\":1,\"a/b~c\":2}]}".getBytes(StandardCharsets.UTF_8)));
-
-        assertEquals("/array/0/a~1b~0c", exception.path());
-    }
-
-    /**
-     * Trailing documents reject without retaining a Jackson exception in the translated cause chain.
-     */
-    @Test
-    void trailingDocumentReportsSyntaxWithoutLeakingJackson() {
-        JsonFormatException exception = assertThrows(JsonFormatException.class,
-                () -> JacksonJson.validate("fixture.json", JsonProfile.PROJECT,
-                        "{} []".getBytes(StandardCharsets.UTF_8)));
-
-        assertEquals("JSON_TRAILING_DATA", exception.code());
-        assertEquals("/", exception.path());
-        assertEquals("fixture.json", exception.source());
-        assertTrue(exception.getCause() == null
-                || !exception.getCause().getClass().getName().startsWith("tools.jackson"));
-    }
-
-    /**
-     * Project integers accept only the exact signed Java integer lexical and range contract.
-     */
-    @Test
-    void projectIntegerUsesExactJavaLexicalContract() {
-        assertEquals(0, JacksonJson.parseProjectInteger("-0"));
-        assertEquals(Integer.MAX_VALUE, JacksonJson.parseProjectInteger("2147483647"));
-        assertEquals("JSON_INTEGER_INVALID", assertThrows(JsonFormatException.class,
-                () -> JacksonJson.parseProjectInteger("1e0")).code());
-        assertEquals("JSON_INTEGER_INVALID", assertThrows(JsonFormatException.class,
-                () -> JacksonJson.parseProjectInteger("2147483648")).code());
-    }
-
-    /**
-     * Nesting beyond the owned depth limit rejects with a trustworthy source coordinate.
-     */
-    @Test
-    void projectProfileRejectsNestingBeyondOwnedLimit() {
-        String document = "[".repeat(65) + "]".repeat(65);
-        JsonFormatException exception = assertThrows(JsonFormatException.class,
-                () -> JacksonJson.validate("deep.json", JsonProfile.PROJECT,
-                        document.getBytes(StandardCharsets.UTF_8)));
-
-        assertEquals("JSON_RESOURCE_LIMIT", exception.code());
-        assertEquals("deep.json", exception.source());
-        assertTrue(exception.line() > 0);
-        assertTrue(exception.column() > 0);
-    }
-
-    /**
-     * Document bytes, tokens, UTF-8 text bytes, and numeric lexemes each enforce the named Settings profile.
-     */
-    @Test
-    void settingsProfileEnforcesOwnedDocumentTokenTextAndNumberLimits() {
-        byte[] oversizedDocument = new byte[(8 * 1024 * 1024) + 1];
-        Arrays.fill(oversizedDocument, (byte) ' ');
-        assertResourceLimit(oversizedDocument);
-
-        String tooManyTokens = "[" + "0,".repeat(500_000) + "0]";
-        assertResourceLimit(tooManyTokens.getBytes(StandardCharsets.UTF_8));
-
-        String oversizedUtf8Name = "😀".repeat(262_145);
-        assertResourceLimit(("{\"" + oversizedUtf8Name + "\":0}").getBytes(StandardCharsets.UTF_8));
-
-        assertResourceLimit(("[" + "1".repeat(129) + "]").getBytes(StandardCharsets.UTF_8));
-    }
-
-    /**
-     * The permanent Project profile descriptor drives actual 64 MiB and five-million-token boundaries.
-     */
-    @Test
-    void projectProfileEnforcesItsPermanentDocumentAndTokenLimits() throws IOException {
+    private static Properties loadProjectResourceLimits() throws IOException {
         Properties limits = new Properties();
-        try (var reader = Files.newBufferedReader(Path.of("test-resources", "json-oracles", "project",
-                "resource-limits.properties"))) {
+        try (var reader = Files.newBufferedReader(PROJECT_RESOURCE_LIMITS, StandardCharsets.UTF_8)) {
             limits.load(reader);
         }
-        int maximumDocumentBytes = Integer.parseInt(limits.getProperty("maximumDocumentBytes"));
-        int maximumTokens = Integer.parseInt(limits.getProperty("maximumTokens"));
-        assertEquals(maximumDocumentBytes, JsonProfile.PROJECT.maximumDocumentBytes());
-        assertEquals(maximumTokens, JsonProfile.PROJECT.maximumTokens());
+        return limits;
+    }
 
-        byte[] oversizedDocument = new byte[maximumDocumentBytes + 1];
-        Arrays.fill(oversizedDocument, (byte) ' ');
-        assertResourceLimit(JsonProfile.PROJECT, oversizedDocument);
+    /**
+     * Reads the owned maximum JSON nesting depth from the permanent Project resource-limit oracle.
+     */
+    private static int maximumNestingDepth() throws IOException {
+        return Integer.parseInt(loadProjectResourceLimits().getProperty("maximumNestingDepth"));
+    }
 
-        String tooManyTokens = "[" + "0,".repeat(maximumTokens) + "0]";
-        assertResourceLimit(JsonProfile.PROJECT, tooManyTokens.getBytes(StandardCharsets.UTF_8));
+    /**
+     * Builds a UTF-8 JSON payload consisting of {@code depth} nested empty arrays.
+     */
+    private static byte[] nestedArrayPayload(int depth) {
+        return ("[".repeat(depth) + "]".repeat(depth)).getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Drains every token from the supplied UTF-8 input using the Project reader factory.
+     */
+    private static void drainProjectInput(byte[] utf8) {
+        try (JsonParser parser = JacksonJson.projectReaderFactory()
+                .createParser(ObjectReadContext.empty(), utf8)) {
+            while (parser.nextToken() != null) {
+                // Drain tokens to exercise Jackson's streaming constraints.
+            }
+        }
+    }
+
+    /**
+     * Both reader factories lock every owned {@link StreamReadConstraints} bound to {@link JsonProfile}
+     * and the permanent Project resource-limit oracle.
+     */
+    @Test
+    void readerFactoriesLockStreamReadConstraintsToOwnedProfilesAndOracle() throws IOException {
+        Properties limits = loadProjectResourceLimits();
+        long projectMaximumDocumentBytes = Long.parseLong(limits.getProperty("maximumDocumentBytes"));
+        long projectMaximumTokens = Long.parseLong(limits.getProperty("maximumTokens"));
+        int maximumNestingDepth = Integer.parseInt(limits.getProperty("maximumNestingDepth"));
+        int maximumTextUtf8Bytes = Integer.parseInt(limits.getProperty("maximumTextUtf8Bytes"));
+        int maximumNumberCharacters = Integer.parseInt(limits.getProperty("maximumNumberCharacters"));
+
+        assertEquals(projectMaximumDocumentBytes, JsonProfile.PROJECT.maximumDocumentBytes());
+        assertEquals(projectMaximumTokens, JsonProfile.PROJECT.maximumTokens());
+        assertEquals(projectMaximumDocumentBytes, JacksonJson.projectMaximumDocumentBytes());
+
+        StreamReadConstraints projectConstraints = JacksonJson.projectReaderFactory().streamReadConstraints();
+        assertEquals(projectMaximumDocumentBytes, projectConstraints.getMaxDocumentLength());
+        assertEquals(projectMaximumTokens, projectConstraints.getMaxTokenCount());
+        assertEquals(maximumNestingDepth, projectConstraints.getMaxNestingDepth());
+        assertEquals(maximumTextUtf8Bytes, projectConstraints.getMaxNameLength());
+        assertEquals(maximumTextUtf8Bytes, projectConstraints.getMaxStringLength());
+        assertEquals(maximumNumberCharacters, projectConstraints.getMaxNumberLength());
+
+        assertEquals(8L * 1024L * 1024L, JsonProfile.SETTINGS.maximumDocumentBytes());
+        assertEquals(500_000L, JsonProfile.SETTINGS.maximumTokens());
+        assertEquals(JsonProfile.SETTINGS.maximumDocumentBytes(), JacksonJson.settingsMaximumDocumentBytes());
+
+        StreamReadConstraints settingsConstraints = JacksonJson.settingsReaderFactory().streamReadConstraints();
+        assertEquals(JsonProfile.SETTINGS.maximumDocumentBytes(), settingsConstraints.getMaxDocumentLength());
+        assertEquals(JsonProfile.SETTINGS.maximumTokens(), settingsConstraints.getMaxTokenCount());
+        assertEquals(maximumNestingDepth, settingsConstraints.getMaxNestingDepth());
+        assertEquals(maximumTextUtf8Bytes, settingsConstraints.getMaxNameLength());
+        assertEquals(maximumTextUtf8Bytes, settingsConstraints.getMaxStringLength());
+        assertEquals(maximumNumberCharacters, settingsConstraints.getMaxNumberLength());
+    }
+
+    /**
+     * The Project reader factory rejects nesting depth 65 at runtime, covering the one constraint
+     * unreachable through the strict five-level Project schema.
+     */
+    @Test
+    void projectReaderFactoryRejectsNestingBeyondOwnedDepthLimit() throws IOException {
+        int maximumNestingDepth = maximumNestingDepth();
+
+        assertDoesNotThrow(() -> drainProjectInput(nestedArrayPayload(maximumNestingDepth)));
+        assertThrows(StreamConstraintsException.class,
+                () -> drainProjectInput(nestedArrayPayload(maximumNestingDepth + 1)));
+    }
+
+    /**
+     * The canonical writer emits supplementary Unicode as raw UTF-8 scalars and control escapes in lowercase hex.
+     */
+    @Test
+    void canonicalWriterFactoryEmitsUtf8ScalarsAndLowercaseControlEscapes() {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try (JsonGenerator generator = JacksonJson.canonicalWriterFactory()
+                .createGenerator(ObjectWriteContext.empty(), output)) {
+            generator.writeString("😀\u0001\u001f");
+        }
+
+        byte[] written = output.toByteArray();
+        String expected = "\"😀\\u0001\\u001f\"";
+        assertArrayEquals(expected.getBytes(StandardCharsets.UTF_8), written);
+        assertEquals(expected, new String(written, StandardCharsets.UTF_8));
+    }
+
+    /**
+     * The shared text guard enforces the exact one-MiB UTF-8 byte boundary for ASCII and four-byte scalars.
+     */
+    @Test
+    void exceedsTextLimitEnforcesExactOneMibUtf8BoundaryForAsciiAndSupplementaryText() throws IOException {
+        int maximumTextUtf8Bytes = Integer.parseInt(
+                loadProjectResourceLimits().getProperty("maximumTextUtf8Bytes"));
+
+        assertFalse(JacksonJson.exceedsTextLimit("a".repeat(maximumTextUtf8Bytes)));
+        assertTrue(JacksonJson.exceedsTextLimit("a".repeat(maximumTextUtf8Bytes + 1)));
+
+        String supplementaryAtLimit = "😀".repeat(maximumTextUtf8Bytes / 4);
+        assertEquals(maximumTextUtf8Bytes, supplementaryAtLimit.getBytes(StandardCharsets.UTF_8).length);
+        assertFalse(JacksonJson.exceedsTextLimit(supplementaryAtLimit));
+        assertTrue(JacksonJson.exceedsTextLimit(supplementaryAtLimit + "a"));
+        assertTrue(JacksonJson.exceedsTextLimit("😀".repeat((maximumTextUtf8Bytes / 4) + 1)));
+    }
+
+    /**
+     * Diagnostic paths apply RFC 6901 escaping across root and nested owners without double-escaping tildes.
+     */
+    @Test
+    void memberPathAppliesRfc6901EscapingForRootAndNestedOwners() {
+        assertEquals("/SliderPresets", JacksonJson.memberPath("/", "SliderPresets"));
+        assertEquals("/SliderPresets/Default", JacksonJson.memberPath("/SliderPresets", "Default"));
+        assertEquals("/a~0b", JacksonJson.memberPath("/", "a~b"));
+        assertEquals("/a~1b", JacksonJson.memberPath("/", "a/b"));
+        assertEquals("/parent/a~1b~0c", JacksonJson.memberPath("/parent", "a/b~c"));
+        assertEquals("/~01", JacksonJson.memberPath("/", "~1"));
+        assertEquals("/parent/~0~1", JacksonJson.memberPath("/parent", "~/"));
+    }
+
+    /**
+     * Constraint classification matches only real {@link StreamConstraintsException} failures and handles null safely.
+     */
+    @Test
+    void isConstraintFailureDistinguishesStreamConstraintsFromSyntaxAndNull() throws IOException {
+        byte[] deepInput = nestedArrayPayload(maximumNestingDepth() + 1);
+        StreamConstraintsException constraintFailure = assertThrows(
+                StreamConstraintsException.class, () -> drainProjectInput(deepInput));
+        JacksonException syntaxFailure = assertThrows(
+                JacksonException.class, () -> drainProjectInput("{bad".getBytes(StandardCharsets.UTF_8)));
+
+        assertTrue(JacksonJson.isConstraintFailure(constraintFailure));
+        assertFalse(JacksonJson.isConstraintFailure(syntaxFailure));
+        assertFalse(JacksonJson.isConstraintFailure(null));
+    }
+
+    /**
+     * Location fallback prefers non-null exception coordinates, falls back to an open parser on null-location
+     * stream-constraint failures, and safely returns null when no parser is available.
+     */
+    @Test
+    void bestLocationPrefersExceptionCoordinateFallsBackToOpenParserAndHandlesNullParser() throws IOException {
+        JacksonException syntaxFailure = assertThrows(
+                JacksonException.class, () -> drainProjectInput("\n  {bad".getBytes(StandardCharsets.UTF_8)));
+        TokenStreamLocation exceptionLocation = syntaxFailure.getLocation();
+        assertNotNull(exceptionLocation);
+        assertEquals(2, exceptionLocation.getLineNr());
+
+        try (JsonParser otherParser = JacksonJson.projectReaderFactory()
+                .createParser(ObjectReadContext.empty(), "{}".getBytes(StandardCharsets.UTF_8))) {
+            assertNotNull(otherParser.nextToken());
+            assertSame(exceptionLocation, JacksonJson.bestLocation(syntaxFailure, otherParser));
+        }
+
+        byte[] deepInput = nestedArrayPayload(maximumNestingDepth() + 1);
+        StreamConstraintsException constraintFailure = null;
+        TokenStreamLocation fallbackLocation = null;
+        try (JsonParser parser = JacksonJson.projectReaderFactory()
+                .createParser(ObjectReadContext.empty(), deepInput)) {
+            try {
+                while (parser.nextToken() != null) {
+                    // Drain until depth 65 triggers a null-location StreamConstraintsException.
+                }
+            } catch (StreamConstraintsException exception) {
+                constraintFailure = exception;
+                assertNull(exception.getLocation());
+                fallbackLocation = JacksonJson.bestLocation(exception, parser);
+            }
+        }
+
+        assertNotNull(constraintFailure);
+        assertNotNull(fallbackLocation);
+        assertEquals(1, fallbackLocation.getLineNr());
+        assertTrue(fallbackLocation.getColumnNr() >= 1);
+        assertNull(JacksonJson.bestLocation(constraintFailure, null));
     }
 }

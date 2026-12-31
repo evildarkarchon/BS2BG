@@ -22,11 +22,4 @@ enum JsonProfile {
     long maximumTokens() {
         return maximumTokens;
     }
-
-    /**
-     * Reports the one legacy Project object whose member names are display labels rather than identities.
-     */
-    boolean allowsExactDuplicateNamesAt(String path) {
-        return this == PROJECT && "/MorphedNPCs".equals(path);
-    }
 }
